@@ -61,8 +61,7 @@ dependencies = [
 
 [[package]]
 name = "agg-gui"
-version = "0.6.0"
-source = "git+https://github.com/larsbrubaker/agg-gui?rev=3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8#3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8"
+version = "0.8.2"
 dependencies = [
  "agg-rust",
  "arboard",
@@ -92,8 +91,7 @@ dependencies = [
 
 [[package]]
 name = "agg-gui-shell"
-version = "0.8.0"
-source = "git+https://github.com/larsbrubaker/agg-gui?rev=3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8#3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8"
+version = "0.10.1"
 dependencies = [
  "agg-gui",
  "agg-gui-wgpu",
@@ -108,8 +106,7 @@ dependencies = [
 
 [[package]]
 name = "agg-gui-wgpu"
-version = "0.8.0"
-source = "git+https://github.com/larsbrubaker/agg-gui?rev=3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8#3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8"
+version = "0.10.1"
 dependencies = [
  "agg-gui",
  "agg-rust",
@@ -123,7 +120,6 @@ dependencies = [
 [[package]]
 name = "agg-os"
 version = "0.1.0"
-source = "git+https://github.com/larsbrubaker/agg-gui?rev=3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8#3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -134,8 +130,6 @@ dependencies = [
 [[package]]
 name = "agg-rust"
 version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2caa3571efce22b6c61a267fd8d92241713f74574cd0cf7c2da6b23a0c78e1fa"
 
 [[package]]
 name = "ahash"
@@ -3137,9 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "tess2-rust"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "668807f4e54ac7616d87d62394858f9880018f3a04d84338fc697825980a89cd"
+version = "1.2.1"
 
 [[package]]
 name = "thiserror"

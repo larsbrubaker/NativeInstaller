@@ -33,13 +33,12 @@ anyhow = "1.0.104"
 # The payload: one LZMA2 stream. Pure Rust (a port of XZ for Java), Apache-2.0; `optimization`
 # is its hand-tuned decoder loop.
 lzma-rust2 = { version = "0.21.0", default-features = false, features = ["std", "encoder", "optimization"] }
-# The wizard window: agg-gui's widgets in agg-gui-shell's native window.
-# From git, not crates.io: crates.io's agg-gui 0.5.1 pulls ehttp -> ureq -> rustls -> ring (C and
-# assembly) on native, which a product's dependency gate may refuse; later versions only pull ehttp
-# on wasm32. This rev is agg-gui 0.6.0 / agg-gui-shell 0.8.0 on agg-rust 2.0, not on crates.io yet.
-# Back to crates.io versions once they are. A product may `[patch."https://github.com/larsbrubaker/agg-gui"]` these to its own checkout.
-agg-gui = { git = "https://github.com/larsbrubaker/agg-gui", rev = "3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8", default-features = false, features = ["clipboard", "winit-adapter"] }
-agg-gui-shell = { git = "https://github.com/larsbrubaker/agg-gui", rev = "3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8", default-features = false }
+# The wizard window: agg-gui's widgets in agg-gui-shell's native window. Default features off,
+# so the native dependency tree holds no C or assembly (such as ring), which a product's dependency
+# gate may refuse. Inside rust-apps the shared `.cargo/config.toml` builds these against the local
+# checkouts instead.
+agg-gui = { version = "0.8", default-features = false, features = ["clipboard", "winit-adapter"] }
+agg-gui-shell = { version = "0.10", default-features = false }
 # The side panel's pictures (`extras::Picture::from_png`): pure Rust, and already linked (agg-gui's
 # clipboard decodes images with it).
 png = "0.18.1"
@@ -70,12 +69,3 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
-
-# agg-gui's crates name their sibling agg-rust and tess2-rust as `{ version, path = "../../…" }`,
-# and that path is outside the agg-gui repo, so a git checkout of it can't find them. These point
-# the two at their crates.io releases (the `version` agg-gui publishes with). A product that
-# patches agg-gui to a local checkout gets the siblings from beside it instead. Goes with the git
-# dependency above.
-[patch."https://github.com/larsbrubaker/agg-gui"]
-agg-rust = "2.0.0"
-tess2-rust = "1.1.8"
