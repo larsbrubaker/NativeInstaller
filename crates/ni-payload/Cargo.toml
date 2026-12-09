@@ -5,7 +5,13 @@
 name = "ni-payload"
 edition.workspace = true
 version.workspace = true
-publish.workspace = true
+# Published on its own (the engine is not): a program that installs a product's files itself,
+# a launcher, say, depends on this alone.
+publish = true
+description = "Pack a program's files into a self-extracting setup exe, and verify and unpack them again, all or nothing, from any program: pure Rust, LZMA2 and SHA-256."
+readme = "README.md"
+keywords = ["installer", "setup", "payload", "lzma", "self-extracting"]
+categories = ["compression", "filesystem"]
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

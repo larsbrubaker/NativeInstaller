@@ -42,6 +42,9 @@ pub use unpack::{unpack, UnpackError};
 /// The trailer's first eight bytes: each product's own (`SMPSETUP`, say), so no installer
 /// mistakes another product's setup exe for its own.
 pub type Magic = [u8; 8];
+/// The magic every app of Lars Brubaker's rust-apps family packs its setup with, so the family's
+/// launcher can unpack any of them without knowing each app's own.
+pub const RUST_APPS_MAGIC: Magic = *b"RUSTAPPS";
 /// This layout. A stub refuses a payload of any other format.
 pub const FORMAT: u32 = 1;
 pub const TRAILER_LEN: u64 = 32;

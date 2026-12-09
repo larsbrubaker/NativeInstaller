@@ -267,6 +267,14 @@ println!("installed {}", manifest.app_version);
   this magic: the wrong file, another product's setup, or a download cut short) or `Failed` (the
   reason as text). Its `Display` is a short sentence to show the user.
 
+### The rust-apps family
+
+The apps of [rust-apps](https://github.com/larsbrubaker/rust-apps) share one magic,
+`ni_payload::RUST_APPS_MAGIC` (`RUSTAPPS`), so the family's launcher can unpack any of them. An
+app's release ships its Windows setup exe beside its zip, named
+`<app>-<version>-windows-x86_64-setup.exe` (beside `<app>-<version>-windows-x86_64.zip`); the
+launcher installs from the setup exe when a release has one and from the zip otherwise.
+
 ## Gates
 
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
