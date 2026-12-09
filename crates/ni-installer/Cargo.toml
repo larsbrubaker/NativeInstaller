@@ -1,0 +1,67 @@
+# ni-installer: the engine behind a product's `<Product>Setup-<version>.exe`, which installs,
+# upgrades and (as `uninstall.exe` in the install dir) removes the product, with everything
+# product-specific behind `InstallerSpec`.
+#
+# A library only: each product's stub binary (a thin `main` calling `ni_installer::run` with its
+# spec, plus its icon, manifest and version resources) lives in the product's repo. The tests
+# run here, without the administrator manifest a stub binary carries.
+[package]
+name = "ni-installer"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+# The files it installs, appended to the setup exe by the product's build step.
+ni-payload = { path = "../ni-payload" }
+agg-gui.workspace = true
+agg-gui-shell.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Unguessable names: the uninstaller's scratch folder, and files renamed aside to go at restart.
+uuid.workspace = true
+# SHA-256 of the installer the unattended update's helper runs (`apply_update`): RustCrypto's
+# sha2, pure Rust, as ni-payload hashes with.
+sha2.workspace = true
+# The side panel's pictures, which a product passes as PNG bytes.
+png.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Shortcuts (IShellLinkW, the known folders they go in) and the logon task (Task Scheduler's
+# ITaskService).
+windows = { workspace = true, features = [
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+# Where DLLs load from, the data folder's permissions, elevation, the console user, replacing
+# files in use, the process list (stopping the app), the process the uninstaller waits for, a
+# prerequisite's installer and what it starts (a job object), the Apps & Features entry, a
+# desktop app started unelevated in its user's environment, and message boxes.
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

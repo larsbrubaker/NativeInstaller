@@ -1,0 +1,81 @@
+# NativeInstaller: the Windows installer machinery a product's setup exe is built
+# from. `ni-payload` is the payload appended to the setup stub (packed at build time, located,
+# verified and extracted at install time); `ni-installer` is the engine (install, upgrade,
+# uninstall, the logon task, the wizard) behind one `InstallerSpec` the product supplies.
+# See README.md.
+#
+# A product adopts it as a git submodule and path dependencies; the stub binary (icon, manifest,
+# version resources: the product's identity) stays in the product's own repo.
+[workspace]
+resolver = "2"
+members = ["crates/ni-installer", "crates/ni-payload"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/larsbrubaker/NativeInstaller"
+authors = ["Lars Brubaker"]
+
+# Versions are kept in step with the workspaces of the products built on this, so a product's
+# build resolves both to the same crates.
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+chrono = "0.4.45"
+uuid = { version = "1.28.0", features = ["v4"] }
+# SHA-256 for the payload's files: RustCrypto's, pure Rust, so the payload crate compiles no C
+# or assembly (ring did, and a product's dependency gate may refuse native code).
+sha2 = "0.10.9"
+# The engine reports each step's failure with its context.
+anyhow = "1.0.104"
+# The payload: one LZMA2 stream. Pure Rust (a port of XZ for Java), Apache-2.0; `optimization`
+# is its hand-tuned decoder loop.
+lzma-rust2 = { version = "0.21.0", default-features = false, features = ["std", "encoder", "optimization"] }
+# The wizard window: agg-gui's widgets in agg-gui-shell's native window.
+# From git, not crates.io: crates.io's agg-gui 0.5.1 pulls ehttp -> ureq -> rustls -> ring (C and
+# assembly) on native, which a product's dependency gate may refuse; later versions only pull ehttp
+# on wasm32. This rev is agg-gui 0.6.0 / agg-gui-shell 0.8.0 on agg-rust 2.0, not on crates.io yet.
+# Back to crates.io versions once they are. A product may `[patch."https://github.com/larsbrubaker/agg-gui"]` these to its own checkout.
+agg-gui = { git = "https://github.com/larsbrubaker/agg-gui", rev = "3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8", default-features = false, features = ["clipboard", "winit-adapter"] }
+agg-gui-shell = { git = "https://github.com/larsbrubaker/agg-gui", rev = "3fc21ac27dd80dffa6eee2cd2d027dd46596fbf8", default-features = false }
+# The side panel's pictures (`extras::Picture::from_png`): pure Rust, and already linked (agg-gui's
+# clipboard decodes images with it).
+png = "0.18.1"
+# Task Scheduler's COM API (`ITaskService`) and the shell's IShellLinkW, which windows-sys has
+# no interfaces for.
+windows = "0.62.2"
+# Every other Windows call; each crate names the features it uses.
+windows-sys = "0.61.2"
+# Test-only: scratch folders for real setup exes and installs.
+tempfile = "3.27.0"
+
+# As a product ships its setup exe (these apply when this workspace is built on its own; a
+# product's own workspace profile governs its build): line tables kept and nothing stripped, so
+# a crash reporter can put file and line on a crash's frames, and `panic = "unwind"` (Cargo's
+# default, pinned) so the wizard's worker thread can turn a panic into a failure page.
+#
+# The static C runtime (`-C target-feature=+crt-static`) is NOT set here: rustflags are
+# workspace-level, so each product sets it in its own `.cargo/config.toml` (see README.md).
+[profile.release]
+debug = "line-tables-only"
+strip = false
+panic = "unwind"
+
+# agg-gui's rendering code is generic and `#[inline]`, so it is monomorphized into our crates
+# and inherits our opt-level: without both settings a debug build draws ~10x slower.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# agg-gui's crates name their sibling agg-rust and tess2-rust as `{ version, path = "../../…" }`,
+# and that path is outside the agg-gui repo, so a git checkout of it can't find them. These point
+# the two at their crates.io releases (the `version` agg-gui publishes with). A product that
+# patches agg-gui to a local checkout gets the siblings from beside it instead. Goes with the git
+# dependency above.
+[patch."https://github.com/larsbrubaker/agg-gui"]
+agg-rust = "2.0.0"
+tess2-rust = "1.1.8"

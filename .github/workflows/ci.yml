@@ -1,0 +1,25 @@
+# CI: the gates on every push to main and every pull request, on Windows (the only platform the
+# engine's products ship on). The toolchain comes from rust-toolchain.toml, which rustup installs
+# on first use. No GPU or display is needed: the wizard's UI tests lay out the widget tree
+# headless and never open a window. The runner is elevated, so the ELEVATED-ONLY branches of the
+# permission tests (system/permissions_tests.rs) run here and nowhere else.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main's cache is read by other runs, so only main spends minutes saving one.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

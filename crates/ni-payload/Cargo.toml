@@ -1,0 +1,21 @@
+# ni-payload: the files a setup exe carries and how they ride on it. Packed by a product's build
+# step (`cargo xtask installer`), located, verified and unpacked by `ni-installer`, with the
+# trailer's magic passed in by each product. Hashes with RustCrypto's sha2 (pure Rust, no C).
+[package]
+name = "ni-payload"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+lzma-rust2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,5 @@
+# Pins the toolchain so local checks and CI run the same clippy and rustfmt. A product's own pin
+# governs its build; bump both deliberately.
+[toolchain]
+channel = "1.99.0"
+components = ["clippy", "rustfmt"]
