@@ -230,7 +230,8 @@ fn securing_hands_both_folders_to_the_administrators() {
 fn an_account_is_found_by_its_sid_string_too() {
     let by_name = me();
     let text = by_name.string_form().unwrap();
-    assert!(text.starts_with("S-1-5-"), "{text}");
+    // Any authority: a local or domain account is `S-1-5-21-...`, an Entra ID one `S-1-12-1-...`.
+    assert!(text.starts_with("S-1-"), "{text}");
     assert!(Sid::of_account(&text).unwrap() == by_name);
     let err = Sid::of_account("S-1-not-a-sid").unwrap_err();
     assert!(

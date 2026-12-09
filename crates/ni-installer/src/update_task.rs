@@ -242,7 +242,9 @@ mod tests {
     /// grant itself (or Everyone) more than read and run.
     #[test]
     fn only_a_plain_sid_is_granted_the_run() {
-        assert!(is_plain_sid(SID) && is_plain_sid("S-1-5-18"));
+        // An Entra ID (Azure AD) account's SID has its own authority, 12.
+        let entra = "S-1-12-1-1178624436-1307388866-1133325453-906326994";
+        assert!(is_plain_sid(SID) && is_plain_sid("S-1-5-18") && is_plain_sid(entra));
         for bad in [
             "",
             "S-1-",
