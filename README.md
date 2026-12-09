@@ -6,7 +6,7 @@ A Windows installer engine in pure Rust: one setup exe that installs, upgrades a
 
 | Crate | What it is |
 |-------|------------|
-| `crates/ni-payload` | The payload appended to a setup stub: packed by the product's build step, located, verified and extracted by the engine |
+| `crates/ni-payload` | The payload appended to a setup stub: packed by the product's build step, located, verified and extracted by the engine, or unpacked into a folder by another program (`unpack`) |
 | `crates/ni-installer` | The engine, a library: command line, install/upgrade/uninstall, the staged file swap, the logon task, unattended updates, registry, permissions, the wizard |
 
 ## Payload format
@@ -230,6 +230,42 @@ switch such as `/DEMO=<page> /SCREENSHOT=<png>`).
 
 The release profile here (line tables kept, nothing stripped, `panic = "unwind"`) applies only
 when this workspace builds on its own; a product's own profile governs its setup exe.
+
+## Installing from your own program
+
+A program that downloads a product's setup exe (a launcher, say) can install its files itself,
+in-process, with no wizard and no second process. `ni-payload` is pure Rust with no Windows
+dependencies, so this works on macOS and Linux too. The setup exe must be a seekable file, so
+save a download to disk first:
+
+```rust
+let manifest = ni_payload::unpack(
+    &mut std::fs::File::open(&setup_exe)?,
+    &MAGIC,                           // the product's magic
+    &apps.join(id).join(version),     // the folder to install into
+    &mut |phase, fraction| reporter.report(phase, Some(fraction)),
+    &cancel,                          // an AtomicBool another thread may set
+)?;
+println!("installed {}", manifest.app_version);
+```
+
+- **Files only.** It writes the payload's files into the folder and nothing else: no
+  `uninstall.exe`, shortcuts, registry entries, Apps & Features entry, logon task or data folder.
+  Deleting the folder removes the install.
+- **All or nothing.** Files go to `<dir>.ni-staging` beside the folder, each checked against its
+  size and SHA-256 as it streams, and only then replace the folder (an existing one is moved to
+  `<dir>.ni-old` and deleted once the new one is in). A damaged download, an I/O error or a
+  cancel removes the staging folder and leaves the folder as it was. A crash mid-swap (a
+  `<dir>.ni-old` and a `<dir>.ni-staging` with no folder) is undone first: the old folder is put
+  back. A `<dir>.ni-old` without a staging folder is only a leftover, and is removed. This
+  holds for errors and cancels, not for power loss: nothing is synced to disk.
+- **One call per folder at a time.** Two calls for the same folder share its staging folder and
+  spoil each other's files. `unpack` does not lock; the caller must not overlap them.
+- **Progress** is `("Unpacking", fraction)`: the share of all the files' bytes written, from 0.0
+  to 1.0, every 64 KiB. The cancel flag is checked as often.
+- **Errors** are `UnpackError` (`#[non_exhaustive]`): `Cancelled`, `NotASetup` (no payload under
+  this magic: the wrong file, another product's setup, or a download cut short) or `Failed` (the
+  reason as text). Its `Display` is a short sentence to show the user.
 
 ## Gates
 

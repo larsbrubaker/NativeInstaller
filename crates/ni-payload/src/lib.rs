@@ -36,6 +36,9 @@ use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod unpack;
+pub use unpack::{unpack, UnpackError};
+
 /// The trailer's first eight bytes: each product's own (`SMPSETUP`, say), so no installer
 /// mistakes another product's setup exe for its own.
 pub type Magic = [u8; 8];
@@ -456,9 +459,9 @@ mod tests {
     use std::io::Cursor;
 
     /// A product's magic, as each passes its own.
-    const MAGIC: &Magic = b"NITESTSU";
+    pub(crate) const MAGIC: &Magic = b"NITESTSU";
 
-    fn setup_exe(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+    pub(crate) fn setup_exe(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
         let stub = dir.join("stub.exe");
         std::fs::write(&stub, b"MZ this is the stub").unwrap();
         let mut sources = Vec::new();
