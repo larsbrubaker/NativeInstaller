@@ -13,6 +13,11 @@
 # - macOS (aarch64 + x86_64, merged with lipo): <Name>-<version>-macos-universal.zip holding
 #   <Name>.app, made by NativeInstaller's scripts/package-macos.sh (ad-hoc signed, not notarized).
 #
+# Every package also carries the third-party notices of what the app compiles in, which
+# NativeInstaller's scripts/add-notices.sh decides for all of them: for an app that uses agg-gui,
+# agg-gui-THIRD_PARTY_NOTICES.md and its fonts' license texts (FontAwesome-, Noto- and
+# NotoSansSymbols2-LICENSE-OFL.txt; an app's own copy of the same text is kept, not doubled).
+#
 # A `v*` tag must match the package's version (`cargo metadata`, so `version.workspace = true`
 # works); it builds everything and publishes a GitHub release with the packages. Any other run
 # (workflow_dispatch) only builds them and keeps them as workflow artifacts.
@@ -202,7 +207,10 @@ jobs:
   linux:
     needs: prepare
     if: contains(format(' {0} ', inputs.platforms), ' linux ')
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the binary needs the glibc of the Ubuntu it is built on, so an
+    # older one runs on more distros; and ubuntu-latest's move to 26.04 left apt without
+    # libasound2-dev and libudev-dev.
+    runs-on: ubuntu-24.04
     env:
       PACKAGE: ${{ inputs.package }}
       BIN: ${{ inputs.bin }}
@@ -213,15 +221,19 @@ jobs:
         with:
           submodules: ${{ inputs.submodules }}
 
-      - name: Clone the sibling repos
+      - name: Clone the sibling repos and NativeInstaller
         shell: bash
         env:
           SIBLINGS: ${{ inputs.siblings }}
+          NI_REF: ${{ inputs.native-installer-ref }}
         run: |
           for repo in $SIBLINGS; do
             case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
             git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
           done
+          if [ ! -d ../NativeInstaller ]; then
+            git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
+          fi
 
       - name: Install the system packages
         if: inputs.linux-packages != ''
@@ -257,6 +269,7 @@ jobs:
           # Without a trailing slash, cp -R copies the folder itself (BSD cp copies only its
           # contents for `assets/`), as on macOS.
           if [ -n "$ASSETS" ]; then cp -R "${ASSETS%/}" "dist/$name/"; fi
+          bash ../NativeInstaller/scripts/add-notices.sh "dist/$name"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           echo "PACKAGE_FILE=dist/$name.tar.gz" >> "$GITHUB_ENV"
 
@@ -338,8 +351,16 @@ jobs:
             ./rcedit.exe "dist/$name/$env:BIN.exe" --set-icon $env:ICO
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           "WINDOWS_DIR=dist/$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Into the folder, so the zip and the setup exe packed from it carry the same ones.
+      - name: Add the third-party notices
+        shell: bash
+        run: bash ../NativeInstaller/scripts/add-notices.sh "$WINDOWS_DIR"
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path $env:WINDOWS_DIR -DestinationPath "$env:WINDOWS_DIR.zip"
 
       - name: Build the setup exe
         shell: pwsh
@@ -431,10 +452,12 @@ jobs:
           PUBLISHER: ${{ inputs.publisher }}
         run: |
           if [ -n "$ICNS" ]; then icon=(--icns "$ICNS"); else icon=(--png "$PNG"); fi
+          extra=()
+          if [ -n "$PLIST_EXTRA" ]; then extra=(--plist-extra "$PLIST_EXTRA"); fi
           bash ../NativeInstaller/scripts/package-macos.sh \
             --name "$NAME" --id "$ID" --package "$PACKAGE" --bin "$BIN" --version "$VERSION" \
             "${icon[@]}" --files "$FILES" --assets "$ASSETS" --category "$CATEGORY" \
-            --plist-extra "$PLIST_EXTRA" --publisher "$PUBLISHER" --out dist
+            "${extra[@]}" --publisher "$PUBLISHER" --out dist
           echo "PACKAGE_FILE=dist/$NAME-$VERSION-macos-universal.zip" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7

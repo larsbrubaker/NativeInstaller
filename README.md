@@ -316,6 +316,12 @@ A `v*` tag (which must match the package's version) builds and publishes a relea
 `<id>-<version>-windows-x86_64-setup.exe` and `<Name>-<version>-macos-universal.zip`; a manual
 run only keeps them as workflow artifacts. `platforms: macos` builds one platform only.
 
+Every package carries the same third-party notices, chosen in one place,
+`scripts/add-notices.sh`: for an app that uses agg-gui, `agg-gui-THIRD_PARTY_NOTICES.md` and
+agg-gui's font licenses (`FontAwesome-`, `Noto-` and `NotoSansSymbols2-LICENSE-OFL.txt`). An app
+that already ships one of those names with the same text keeps its copy, and one with a different
+text gets agg-gui's beside it as `agg-gui-<name>`.
+
 The Windows app exe is built with the C runtime linked statically, as the setup exe is (a fresh
 PC may not have the Visual C++ redistributable): the workflow sets
 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static` for that build.

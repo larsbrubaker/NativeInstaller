@@ -2,8 +2,8 @@
 # Builds <Name>.app for macOS and zips it as <Name>-<version>-macos-universal.zip: a universal
 # (Apple Silicon + Intel) binary made with lipo, an Info.plist written here, the app's icon (an
 # .icns, or one made from a PNG with sips and iconutil), its documents in Contents/Resources and an
-# optional assets folder beside them. The bundle is ad-hoc signed only (no Developer ID), so
-# Gatekeeper asks before the first launch.
+# optional assets folder beside them, with the third-party notices scripts/add-notices.sh adds.
+# The bundle is ad-hoc signed only (no Developer ID), so Gatekeeper asks before the first launch.
 #
 # Generalised from HDTreeMap's scripts/package-macos.sh for every app of the rust-apps family;
 # .github/workflows/rust-app-release.yml calls it from the app's repo root, and it runs locally the
@@ -26,8 +26,8 @@
 #   --category <type>     LSApplicationCategoryType (default: public.app-category.utilities)
 #   --publisher <name>    for the copyright line (default: Lars Brubaker)
 #   --plist-extra <file>  more Info.plist entries (<key>...</key> and its value, as in a plist),
-#                         added inside the top-level <dict>. Must not repeat a key this script
-#                         writes (any <key> in the file, nested ones too): that is an error.
+#                         added inside the top-level <dict>. A top-level key it has twice, or
+#                         one this script writes, is an error (checked before the build).
 #   --out <dir>           where the .app and the zip go (default: dist)
 #
 # Needs both Rust targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -84,42 +84,10 @@ xml() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release -p "$package" --bin "$bin" --target "$target"
-done
-
-mkdir -p "$out"
-app="$out/$name.app"
-rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create \
-    "target/aarch64-apple-darwin/release/$bin" \
-    "target/x86_64-apple-darwin/release/$bin" \
-    -output "$app/Contents/MacOS/$bin"
-
-if [ -n "$icns" ]; then
-    cp "$icns" "$app/Contents/Resources/$id.icns"
-else
-    iconset="$(mktemp -d)/$id.iconset"
-    mkdir -p "$iconset"
-    for size in 16 32 128 256 512; do
-        sips -z "$size" "$size" "$png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-        double=$((size * 2))
-        sips -z "$double" "$double" "$png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-    done
-    iconutil -c icns "$iconset" -o "$app/Contents/Resources/$id.icns"
-fi
-
-for file in $files; do
-    cp "$file" "$app/Contents/Resources/"
-done
-if [ -n "$assets" ]; then
-    # Without a trailing slash, BSD cp -R copies the folder itself, not only its contents.
-    cp -R "${assets%/}" "$app/Contents/Resources/"
-fi
-
-plist="$app/Contents/Info.plist"
-cat > "$plist" <<EOF
+# The Info.plist up to the end of its top-level <dict>'s own keys; the extra entries and the
+# closing tags follow.
+plist_head() {
+    cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -153,15 +121,72 @@ cat > "$plist" <<EOF
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright (c) $(xml "$publisher").</string>
 EOF
+}
+
+# The top-level keys of the plist entries in file $1, one a line: a key inside a nested <dict>
+# (a CFBundleURLTypes entry's, say) is not one.
+top_keys() {
+    grep -oE '<key>[^<]*</key>|<dict>|</dict>' "$1" \
+        | awk '$0 == "<dict>" { depth++; next } $0 == "</dict>" { depth--; next } depth == 0'
+}
+
+# Before the build, so a mistake fails in seconds: a repeated key is not caught by plutil -lint,
+# and which copy macOS reads is not defined.
 if [ -n "$plist_extra" ]; then
-    # A repeated key is not caught by plutil -lint, and which copy macOS reads is not defined.
-    keys() { grep -o '<key>[^<]*</key>' "$1" | sort -u; }
-    repeated="$(comm -12 <(keys "$plist") <(keys "$plist_extra"))"
+    repeated="$(top_keys "$plist_extra" | sort | uniq -d)"
+    if [ -n "$repeated" ]; then
+        echo "--plist-extra $plist_extra has these keys more than once:" >&2
+        echo "$repeated" >&2
+        exit 1
+    fi
+    repeated="$(comm -12 <(plist_head | grep -o '<key>[^<]*</key>' | sort) \
+        <(top_keys "$plist_extra" | sort))"
     if [ -n "$repeated" ]; then
         echo "--plist-extra $plist_extra repeats keys this script writes:" >&2
         echo "$repeated" >&2
         exit 1
     fi
+fi
+
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo build --release -p "$package" --bin "$bin" --target "$target"
+done
+
+mkdir -p "$out"
+app="$out/$name.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+lipo -create \
+    "target/aarch64-apple-darwin/release/$bin" \
+    "target/x86_64-apple-darwin/release/$bin" \
+    -output "$app/Contents/MacOS/$bin"
+
+if [ -n "$icns" ]; then
+    cp "$icns" "$app/Contents/Resources/$id.icns"
+else
+    iconset="$(mktemp -d)/$id.iconset"
+    mkdir -p "$iconset"
+    for size in 16 32 128 256 512; do
+        sips -z "$size" "$size" "$png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+        double=$((size * 2))
+        sips -z "$double" "$double" "$png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$iconset" -o "$app/Contents/Resources/$id.icns"
+fi
+
+for file in $files; do
+    cp "$file" "$app/Contents/Resources/"
+done
+if [ -n "$assets" ]; then
+    # Without a trailing slash, BSD cp -R copies the folder itself, not only its contents.
+    cp -R "${assets%/}" "$app/Contents/Resources/"
+fi
+# The third-party notices of the libraries compiled in, as in every package of the app.
+bash "$(dirname "$0")/add-notices.sh" "$app/Contents/Resources"
+
+plist="$app/Contents/Info.plist"
+plist_head > "$plist"
+if [ -n "$plist_extra" ]; then
     cat "$plist_extra" >> "$plist"
     # $(...) drops a trailing newline, so this is empty when the file ends with one.
     [ -z "$(tail -c 1 "$plist_extra")" ] || echo >> "$plist"
