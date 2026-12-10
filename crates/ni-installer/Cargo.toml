@@ -9,14 +9,20 @@
 name = "ni-installer"
 edition.workspace = true
 version.workspace = true
-publish.workspace = true
+# Published (crates.io) so a product can depend on it without a submodule; inside rust-apps the
+# shared .cargo/config.toml builds it from the local checkout instead.
+publish = true
+description = "A pure-Rust Windows installer engine: one setup exe that installs, upgrades and uninstalls a product, with a wizard or silently, never leaving it half installed."
+readme = "README.md"
+keywords = ["installer", "setup", "windows", "uninstaller", "wizard"]
+categories = ["os::windows-apis", "development-tools::build-utils"]
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
 [dependencies]
 # The files it installs, appended to the setup exe by the product's build step.
-ni-payload = { path = "../ni-payload" }
+ni-payload = { version = "0.1", path = "../ni-payload" }
 agg-gui.workspace = true
 agg-gui-shell.workspace = true
 anyhow.workspace = true

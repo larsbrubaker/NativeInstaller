@@ -1,12 +1,12 @@
-# Publishes ni-payload to crates.io from GitHub's network, the same route as the rest of the
+# Publishes ni-payload or ni-installer to crates.io from GitHub's network, the same route as the rest of the
 # rust-apps family: the development machine's network path drops large HTTPS uploads, and
 # publishing from CI keeps the token off the machine.
 #
 # Requires the repository secret CARGO_REGISTRY_TOKEN (a crates.io token with the publish-new and
 # publish-update scopes). Run it from the Actions tab, or `gh workflow run publish`.
 #
-# Only ni-payload is published; ni-installer (the engine) stays `publish = false`. ni-payload has
-# no Windows code, so an ordinary Linux runner builds and verifies it.
+# Publish ni-payload before ni-installer whenever the engine needs a newer payload crate. Both
+# are built and verified on Windows, the engine's platform.
 name: publish
 
 on:
@@ -19,7 +19,7 @@ on:
 
 jobs:
   publish:
-    runs-on: ubuntu-26.04
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       # The toolchain itself comes from rust-toolchain.toml, which rustup installs on first use.
