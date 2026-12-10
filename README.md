@@ -315,6 +315,9 @@ A `v*` tag (which must match the package's version) builds and publishes a relea
 `<id>-<version>-linux-x86_64.tar.gz`, `<id>-<version>-windows-x86_64.zip`,
 `<id>-<version>-windows-x86_64-setup.exe` and `<Name>-<version>-macos-universal.zip`; a manual
 run only keeps them as workflow artifacts. `platforms: macos` builds one platform only.
+`source-archive: true` adds `<id>-<version>-source.tar.gz`, the committed source with its
+submodules' files (`scripts/source-archive.sh`), for an app that must ship its source next to the
+binary, such as one that links an LGPL library in statically.
 
 Every package carries the same third-party notices, chosen in one place,
 `scripts/add-notices.sh`: for an app that uses agg-gui, `agg-gui-THIRD_PARTY_NOTICES.md` and

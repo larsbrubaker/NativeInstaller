@@ -20,7 +20,8 @@
 #
 # A `v*` tag must match the package's version (`cargo metadata`, so `version.workspace = true`
 # works); it builds everything and publishes a GitHub release with the packages. Any other run
-# (workflow_dispatch) only builds them and keeps them as workflow artifacts.
+# (workflow_dispatch) only builds them (and the source archive, when asked for) and keeps them as
+# workflow artifacts.
 #
 # Inputs:
 #   name                  the app's display name: Notewell (required)
@@ -53,6 +54,16 @@
 #                         workspace builds from a git submodule in its repo. Default: "false".
 #   native-installer-ref  the NativeInstaller branch or tag to build ni-setup, ni-pack and the
 #                         macOS script from. Default: main.
+#   source-archive        also make <id>-<version>-source.tar.gz, the full source at the built
+#                         commit with every submodule's files at its pinned commit, in one folder
+#                         <id>-<version>/ (scripts/source-archive.sh): for an app that must ship
+#                         its source, as with an LGPL library linked in statically. GitHub's own
+#                         source zip leaves submodules out. Default: false.
+#   source-archive-exclude
+#                         submodule paths to leave out of it, separated by spaces: one the build
+#                         does not need, or that is not the app's to give out. A nested one is
+#                         `outer/inner`. Every other one must be checked out (`submodules`,
+#                         "recursive" for nested ones), or the archive fails. Default: none.
 #
 # The caller grants `contents: write` (to publish the release). See README.md for an example.
 name: rust-app-release
@@ -117,6 +128,12 @@ on:
       submodules:
         type: string
         default: "false"
+      source-archive:
+        type: boolean
+        default: false
+      source-archive-exclude:
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -466,9 +483,43 @@ jobs:
           path: ${{ env.PACKAGE_FILE }}
           if-no-files-found: error
 
+  source:
+    needs: prepare
+    if: inputs.source-archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - name: Clone NativeInstaller
+        shell: bash
+        env:
+          NI_REF: ${{ inputs.native-installer-ref }}
+        run: |
+          if [ ! -d ../NativeInstaller ]; then
+            git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
+          fi
+
+      - name: Make the source archive
+        shell: bash
+        env:
+          ID: ${{ inputs.id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          EXCLUDE: ${{ inputs.source-archive-exclude }}
+        run: |
+          bash ../NativeInstaller/scripts/source-archive.sh "$ID-$VERSION" "dist/$ID-$VERSION-source.tar.gz" "$EXCLUDE"
+          echo "PACKAGE_FILE=dist/$ID-$VERSION-source.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: ${{ env.PACKAGE_FILE }}
+          if-no-files-found: error
+
   release:
     name: publish release
-    needs: [prepare, linux, windows, macos]
+    needs: [prepare, linux, windows, macos, source]
     # Every platform asked for built (one not asked for is skipped, which is fine).
     if: >-
       startsWith(github.ref, 'refs/tags/v') && !cancelled()
