@@ -1,0 +1,44 @@
+# ni-setup: the setup stub every desktop app of the rust-apps family ships, one source for all of
+# them. Each app's identity (name, id, exe, publisher, version, uninstall GUID, icon) is fixed when
+# the stub is built, from the NI_SETUP_* environment variables (src/identity.rs); `ni-pack` then
+# appends the app's files. The reusable release workflow (.github/workflows/rust-app-release.yml)
+# does both. See README.md, "Releasing a rust-apps app".
+#
+# The binary needs the `stub` feature, so the workspace's gates (which set no NI_SETUP_*) build and
+# test the library alone:
+#   cargo build --release -p ni-setup --features stub
+[package]
+name = "ni-setup"
+description = "The rust-apps family's setup stub: an app's identity from NI_SETUP_* at build time, on the ni-installer engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+# Builds the stub binary: requires every NI_SETUP_* variable, embeds the icon and version
+# resources and links the administrator manifest.
+stub = []
+
+[lib]
+name = "ni_setup"
+path = "src/lib.rs"
+
+# The stub. Its build script links an administrator manifest into it alone (Setup writes to
+# Program Files and HKLM), so no test harness is built from it: a test exe carrying that manifest
+# would need elevating. Its logic is in the library, and tested there.
+[[bin]]
+name = "ni-setup"
+path = "src/main.rs"
+test = false
+required-features = ["stub"]
+
+[dependencies]
+ni-installer = { path = "../ni-installer" }
+ni-payload = { path = "../ni-payload" }
+
+[dev-dependencies]
+png.workspace = true
+tempfile.workspace = true

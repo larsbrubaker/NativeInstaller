@@ -8,6 +8,8 @@ A Windows installer engine in pure Rust: one setup exe that installs, upgrades a
 |-------|------------|
 | `crates/ni-payload` | The payload appended to a setup stub: packed by the product's build step, located, verified and extracted by the engine, or unpacked into a folder by another program (`unpack`) |
 | `crates/ni-installer` | The engine, a library: command line, install/upgrade/uninstall, the staged file swap, the logon task, unattended updates, registry, permissions, the wizard |
+| `crates/ni-setup` | A tool, `publish = false`: the one setup stub of the rust-apps family's desktop apps, each app's identity fixed at build time from `NI_SETUP_*` ([below](#releasing-a-rust-apps-app)) |
+| `crates/ni-pack` | A tool, `publish = false`: `ni-pack --stub <ni-setup.exe> --dir <folder> --version <v> --out <setup.exe>` packs a folder (and the Noto font's license) onto a stub |
 
 ## Payload format
 
@@ -224,9 +226,10 @@ switch such as `/DEMO=<page> /SCREENSHOT=<png>`).
    rustflags = ["-C", "target-feature=+crt-static"]
    ```
 
-   This cannot live here: rustflags come from the configuration of the directory cargo runs in
-   (the product's), not from a dependency. A `RUSTFLAGS` environment variable replaces them, so a
-   build with it set must add the flag itself.
+   This workspace's own `.cargo/config.toml` cannot do it for the product: rustflags come from
+   the configuration of the directory cargo runs in (the product's), not from a dependency. (It
+   does it for what is built here, `ni-setup`.) A `RUSTFLAGS` environment variable replaces
+   them, so a build with it set must add the flag itself.
 
 The release profile here (line tables kept, nothing stripped, `panic = "unwind"`) applies only
 when this workspace builds on its own; a product's own profile governs its setup exe.
@@ -274,6 +277,81 @@ The apps of [rust-apps](https://github.com/larsbrubaker/rust-apps) share one mag
 app's release ships its Windows setup exe beside its zip, named
 `<app>-<version>-windows-x86_64-setup.exe` (beside `<app>-<version>-windows-x86_64.zip`); the
 launcher installs from the setup exe when a release has one and from the zip otherwise.
+
+### Releasing a rust-apps app
+
+A desktop app of the family writes no installer code of its own. Its `.github/workflows/release.yml`
+calls this repo's reusable workflow, `.github/workflows/rust-app-release.yml` (its inputs are
+listed at the top of that file):
+
+```yaml
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: larsbrubaker/NativeInstaller/.github/workflows/rust-app-release.yml@main
+    with:
+      name: Notewell
+      id: notewell
+      package: notewell-native
+      bin: notewell
+      siblings: agg-gui agg-rust tess2-rust     # cloned beside the app for its [patch] paths
+      ico: assets/icon/notewell.ico
+      png: assets/icon/notewell-1024.png
+      # The app's own Apps & Features key: made once per app ([guid]::NewGuid()), never changed.
+      uninstall-guid: "{6B1E5A0C-3F2D-4C8E-9A71-2D5E8F4B0C13}"
+      linux-packages: libgtk-3-dev
+```
+
+A `v*` tag (which must match the package's version) builds and publishes a release with
+`<id>-<version>-linux-x86_64.tar.gz`, `<id>-<version>-windows-x86_64.zip`,
+`<id>-<version>-windows-x86_64-setup.exe` and `<Name>-<version>-macos-universal.zip`; a manual
+run only keeps them as workflow artifacts. `platforms: macos` builds one platform only.
+
+The Windows app exe is built with the C runtime linked statically, as the setup exe is (a fresh
+PC may not have the Visual C++ redistributable): the workflow sets
+`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static` for that build.
+Cargo joins it to an app's own `target.<triple>.rustflags` and `target.'cfg(...)'.rustflags`, but
+it replaces an app's `build.rustflags`, and a `RUSTFLAGS` variable replaces it in turn: an app
+with either must put the flag there itself.
+
+The pieces it uses, each runnable by hand:
+
+- **`ni-setup`**, the setup stub: one source for every app, a desktop app's `InstallerSpec`
+  (installed in `Program Files\<name>`, no logon task, the finish page's "Start <name> now",
+  Start menu and desktop shortcuts, an Apps & Features entry with the app's icon, no data folder,
+  `RUST_APPS_MAGIC`). The app's identity is read when it is built, from `NI_SETUP_NAME`,
+  `NI_SETUP_ID`, `NI_SETUP_EXE`, `NI_SETUP_PUBLISHER` (default `Lars Brubaker`),
+  `NI_SETUP_VERSION`, `NI_SETUP_GUID` and `NI_SETUP_ICON` (the `.ico`'s absolute path); the build
+  fails naming any that is missing or wrong. Its build script writes the icon and version
+  resources as a `.res` file in plain Rust (no rc.exe) for the linker, with the administrator
+  manifest and `/DEPENDENTLOADFLAG:0x800`. The binary needs the `stub` feature:
+
+  ```powershell
+  $env:NI_SETUP_NAME = "Notewell"; $env:NI_SETUP_ID = "notewell"; $env:NI_SETUP_EXE = "notewell.exe"
+  $env:NI_SETUP_VERSION = "0.1.0"; $env:NI_SETUP_GUID = "{...}"; $env:NI_SETUP_ICON = "C:\...\notewell.ico"
+  cargo build --release -p ni-setup --features stub
+  ```
+
+  `ni-setup.exe /DEMO=<page> /SCREENSHOT=<png>` shows a wizard page (`welcome`, `upgrade`,
+  `working`, `finished`, `uninstall`) with nothing behind it and saves it. The exe asks to be
+  elevated like any setup exe; to look at pages without that, run it with the environment
+  variable `__COMPAT_LAYER=RunAsInvoker`. From Git Bash, write the switches with `-`
+  (`-DEMO=welcome -SCREENSHOT=<png>`): it rewrites an argument starting with `/` into a path, and
+  the stub then sees no demo switch and says it is a setup program without its files.
+- **`ni-pack`**: `ni-pack --stub ni-setup.exe --dir <folder of the app's files> --version <v>
+  --out <setup.exe>` packs the folder onto the stub with `RUST_APPS_MAGIC` (`--magic` for
+  another) and adds `Noto-LICENSE-OFL.txt`.
+- **`scripts/package-macos.sh`**: builds `<Name>.app` (universal, ad-hoc signed) and its zip; its
+  options are at the top of the file.
 
 ## Gates
 

@@ -1,0 +1,443 @@
+# Release builds of a rust-apps desktop app, for every app of the family to call from its own
+# release.yml (README.md, "Releasing a rust-apps app"). Generalised from HDTreeMap's release.yml.
+#
+# What it makes (<id> and <Name> are the inputs below, <version> the package's Cargo version):
+# - Linux (x86_64-unknown-linux-gnu): <id>-<version>-linux-x86_64.tar.gz, a folder of the binary,
+#   the documents (`files`), the PNG icon as <id>.png and the `assets` folder.
+# - Windows (x86_64-pc-windows-msvc): <id>-<version>-windows-x86_64.zip, a folder of the .exe (its
+#   icon set from `ico` by Electron's rcedit unless `set-exe-icon` is false), the documents and the
+#   `assets` folder; and <id>-<version>-windows-x86_64-setup.exe, NativeInstaller's ni-setup stub
+#   built with the app's identity, with that same folder packed onto it by ni-pack (with the Noto
+#   font's license): it installs into Program Files\<Name> with Start menu and desktop shortcuts
+#   and an Apps & Features entry, and the rust-apps launcher can unpack it too.
+# - macOS (aarch64 + x86_64, merged with lipo): <Name>-<version>-macos-universal.zip holding
+#   <Name>.app, made by NativeInstaller's scripts/package-macos.sh (ad-hoc signed, not notarized).
+#
+# A `v*` tag must match the package's version (`cargo metadata`, so `version.workspace = true`
+# works); it builds everything and publishes a GitHub release with the packages. Any other run
+# (workflow_dispatch) only builds them and keeps them as workflow artifacts.
+#
+# Inputs:
+#   name                  the app's display name: Notewell (required)
+#   id                    lower case, for file names: notewell (required)
+#   package               the cargo package of the desktop binary: notewell-native (required)
+#   bin                   that package's binary: notewell (required)
+#   siblings              repos to clone beside the app (its [patch.crates-io] paths), separated by
+#                         spaces: `agg-gui agg-rust tess2-rust`; a bare name is larsbrubaker's,
+#                         `owner/repo` anyone's. Default: none.
+#   ico                   the Windows .ico, relative to the app's repo (required for windows)
+#   png                   a square PNG icon: the Linux package's, and the macOS icon's source when
+#                         there is no `icns` (512 or 1024 pixels is best) (required for linux, and
+#                         for macos without `icns`)
+#   icns                  a ready-made macOS .icns. Default: made from `png`.
+#   uninstall-guid        the app's own Apps & Features GUID, `{8-4-4-4-12}`: made once, never
+#                         changed (required for windows)
+#   platforms             which to build, separated by spaces. Default: `linux windows macos`.
+#   files                 documents to ship beside the app. Default: `README.md LICENSE`.
+#   assets                a folder the app reads at run time, shipped beside the binary under its
+#                         own name (in Contents/Resources on macOS). Default: none.
+#   linux-packages        apt packages the Linux build needs: `libgtk-3-dev`. Default: none.
+#   macos-category        LSApplicationCategoryType. Default: public.app-category.utilities.
+#   publisher             Default: Lars Brubaker.
+#   set-exe-icon          set the Windows .exe's icon with rcedit; false for an app whose build
+#                         embeds its own. Default: true.
+#   native-installer-ref  the NativeInstaller branch or tag to build ni-setup, ni-pack and the
+#                         macOS script from. Default: main.
+#
+# The caller grants `contents: write` (to publish the release). See README.md for an example.
+name: rust-app-release
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        type: string
+        required: true
+      id:
+        type: string
+        required: true
+      package:
+        type: string
+        required: true
+      bin:
+        type: string
+        required: true
+      siblings:
+        type: string
+        default: ""
+      ico:
+        type: string
+        default: ""
+      png:
+        type: string
+        default: ""
+      icns:
+        type: string
+        default: ""
+      uninstall-guid:
+        type: string
+        default: ""
+      platforms:
+        type: string
+        default: "linux windows macos"
+      files:
+        type: string
+        default: "README.md LICENSE"
+      assets:
+        type: string
+        default: ""
+      linux-packages:
+        type: string
+        default: ""
+      macos-category:
+        type: string
+        default: "public.app-category.utilities"
+      publisher:
+        type: string
+        default: "Lars Brubaker"
+      set-exe-icon:
+        type: boolean
+        default: true
+      native-installer-ref:
+        type: string
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  # The version, the tag check and the inputs each platform needs, once, before any build.
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the inputs
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          ID: ${{ inputs.id }}
+          ICO: ${{ inputs.ico }}
+          PNG: ${{ inputs.png }}
+          ICNS: ${{ inputs.icns }}
+          GUID: ${{ inputs.uninstall-guid }}
+        run: |
+          problems=0
+          problem() { echo "::error::$1"; problems=1; }
+          [ -n "${PLATFORMS// /}" ] || problem "platforms names none of linux, windows, macos"
+          for platform in $PLATFORMS; do
+            case "$platform" in linux|windows|macos) ;; *) problem "platforms: '$platform' is not one of linux, windows, macos" ;; esac
+          done
+          [[ "$ID" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || problem "id '$ID' must be lower-case letters, digits, - and _"
+          if [[ " $PLATFORMS " == *" windows "* ]]; then
+            [ -n "$ICO" ] && [ -f "$ICO" ] || problem "windows needs ico, an .ico in the repo (got '$ICO')"
+            [ -n "$GUID" ] || problem "windows needs uninstall-guid, the app's own Apps & Features GUID"
+          fi
+          if [[ " $PLATFORMS " == *" linux "* ]]; then
+            [ -n "$PNG" ] && [ -f "$PNG" ] || problem "linux needs png, a PNG icon in the repo (got '$PNG')"
+          fi
+          if [[ " $PLATFORMS " == *" macos "* ]]; then
+            if [ -n "$ICNS" ]; then
+              [ -f "$ICNS" ] || problem "icns '$ICNS' is not in the repo"
+            else
+              [ -n "$PNG" ] && [ -f "$PNG" ] || problem "macos needs icns, or png to make one from (got '$PNG')"
+            fi
+          fi
+          exit $problems
+
+      - name: Clone the sibling repos
+        shell: bash
+        env:
+          SIBLINGS: ${{ inputs.siblings }}
+        run: |
+          for repo in $SIBLINGS; do
+            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
+            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          done
+
+      - name: Version
+        id: version
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          version="$(cargo metadata --format-version 1 --no-deps \
+            | jq -r --arg package "$PACKAGE" '.packages[] | select(.name == $package) | .version')"
+          if [ -z "$version" ]; then
+            echo "::error::no package '$PACKAGE' in this workspace"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"
+            exit 1
+          fi
+
+  linux:
+    needs: prepare
+    if: contains(format(' {0} ', inputs.platforms), ' linux ')
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE: ${{ inputs.package }}
+      BIN: ${{ inputs.bin }}
+      ID: ${{ inputs.id }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clone the sibling repos
+        shell: bash
+        env:
+          SIBLINGS: ${{ inputs.siblings }}
+        run: |
+          for repo in $SIBLINGS; do
+            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
+            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          done
+
+      - name: Install the system packages
+        if: inputs.linux-packages != ''
+        env:
+          LINUX_PACKAGES: ${{ inputs.linux-packages }}
+        run: |
+          sudo apt-get update
+          # Word-split on purpose: one package per word.
+          # shellcheck disable=SC2086
+          sudo apt-get install -y $LINUX_PACKAGES
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x86_64
+
+      - name: Build and package
+        shell: bash
+        env:
+          FILES: ${{ inputs.files }}
+          PNG: ${{ inputs.png }}
+          ASSETS: ${{ inputs.assets }}
+        run: |
+          cargo build --release -p "$PACKAGE" --bin "$BIN" --target x86_64-unknown-linux-gnu
+          name="$ID-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp "target/x86_64-unknown-linux-gnu/release/$BIN" "dist/$name/"
+          for file in $FILES; do cp "$file" "dist/$name/"; done
+          cp "$PNG" "dist/$name/$ID.png"
+          # Without a trailing slash, cp -R copies the folder itself (BSD cp copies only its
+          # contents for `assets/`), as on macOS.
+          if [ -n "$ASSETS" ]; then cp -R "${ASSETS%/}" "dist/$name/"; fi
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "PACKAGE_FILE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: ${{ env.PACKAGE_FILE }}
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    if: contains(format(' {0} ', inputs.platforms), ' windows ')
+    runs-on: windows-latest
+    env:
+      PACKAGE: ${{ inputs.package }}
+      BIN: ${{ inputs.bin }}
+      ID: ${{ inputs.id }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clone the sibling repos and NativeInstaller
+        shell: bash
+        env:
+          SIBLINGS: ${{ inputs.siblings }}
+          NI_REF: ${{ inputs.native-installer-ref }}
+        run: |
+          for repo in $SIBLINGS; do
+            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
+            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          done
+          if [ ! -d ../NativeInstaller ]; then
+            git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x86_64
+          # The app's build, and NativeInstaller's (ni-setup and ni-pack).
+          workspaces: |
+            . -> target
+            ../NativeInstaller -> target
+
+      - name: Build and package the zip
+        shell: pwsh
+        env:
+          FILES: ${{ inputs.files }}
+          ICO: ${{ inputs.ico }}
+          ASSETS: ${{ inputs.assets }}
+          SET_EXE_ICON: ${{ inputs.set-exe-icon }}
+          # The C runtime linked into the app exe, as into the setup exe: a fresh PC may not have
+          # the Visual C++ redistributable, and the app would not start. The app's workspace does
+          # not set it. Only the target's flags (the build runs with --target, so build scripts
+          # and proc macros are untouched). Cargo joins this to an app's own
+          # `target.<triple>.rustflags` and `target.'cfg(...)'.rustflags`, but it replaces
+          # `build.rustflags`, and a `RUSTFLAGS` variable would replace it: an app with either
+          # must add the flag there itself.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release -p $env:PACKAGE --bin $env:BIN --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $name = "$env:ID-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/$env:BIN.exe" "dist/$name/"
+          # An empty list splits to one empty word: skip it.
+          foreach ($file in -split $env:FILES | Where-Object { $_ }) { Copy-Item $file "dist/$name/" }
+          $assets = "$env:ASSETS".Trim().TrimEnd('/', '\')
+          if ($assets) { Copy-Item -Recurse $assets "dist/$name/" }
+          if ($env:SET_EXE_ICON -eq 'true') {
+            # The Explorer / taskbar icon, written into the .exe's resources by Electron's rcedit
+            # (a pinned release binary).
+            Invoke-WebRequest -Uri https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -OutFile rcedit.exe
+            ./rcedit.exe "dist/$name/$env:BIN.exe" --set-icon $env:ICO
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          "WINDOWS_DIR=dist/$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the setup exe
+        shell: pwsh
+        env:
+          NI_SETUP_NAME: ${{ inputs.name }}
+          NI_SETUP_ID: ${{ inputs.id }}
+          NI_SETUP_PUBLISHER: ${{ inputs.publisher }}
+          NI_SETUP_GUID: ${{ inputs.uninstall-guid }}
+          ICO: ${{ inputs.ico }}
+        run: |
+          # ni-setup takes the app's identity at build time (crates/ni-setup/src/identity.rs).
+          $env:NI_SETUP_EXE = "$env:BIN.exe"
+          $env:NI_SETUP_VERSION = $env:VERSION
+          $env:NI_SETUP_ICON = (Resolve-Path $env:ICO).Path
+          $app = (Get-Location).Path
+          Push-Location ../NativeInstaller
+          # NativeInstaller's own toolchain (rust-toolchain.toml) and static C runtime
+          # (.cargo/config.toml) apply here.
+          cargo build --release -p ni-setup --features stub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p ni-pack
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          ../NativeInstaller/target/release/ni-pack.exe `
+            --stub ../NativeInstaller/target/release/ni-setup.exe `
+            --dir "$app/$env:WINDOWS_DIR" `
+            --version $env:VERSION `
+            --out "$app/$env:WINDOWS_DIR-setup.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: |
+            ${{ env.WINDOWS_DIR }}.zip
+            ${{ env.WINDOWS_DIR }}-setup.exe
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    if: contains(format(' {0} ', inputs.platforms), ' macos ')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clone the sibling repos and NativeInstaller
+        shell: bash
+        env:
+          SIBLINGS: ${{ inputs.siblings }}
+          NI_REF: ${{ inputs.native-installer-ref }}
+        run: |
+          for repo in $SIBLINGS; do
+            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
+            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          done
+          if [ ! -d ../NativeInstaller ]; then
+            git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # For an app that pins its own toolchain (rust-toolchain.toml), which the step above does not
+      # give the targets to.
+      - name: Add both targets to the app's toolchain
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-universal
+
+      - name: Build and package
+        shell: bash
+        env:
+          NAME: ${{ inputs.name }}
+          ID: ${{ inputs.id }}
+          PACKAGE: ${{ inputs.package }}
+          BIN: ${{ inputs.bin }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ICNS: ${{ inputs.icns }}
+          PNG: ${{ inputs.png }}
+          FILES: ${{ inputs.files }}
+          ASSETS: ${{ inputs.assets }}
+          CATEGORY: ${{ inputs.macos-category }}
+          PUBLISHER: ${{ inputs.publisher }}
+        run: |
+          if [ -n "$ICNS" ]; then icon=(--icns "$ICNS"); else icon=(--png "$PNG"); fi
+          bash ../NativeInstaller/scripts/package-macos.sh \
+            --name "$NAME" --id "$ID" --package "$PACKAGE" --bin "$BIN" --version "$VERSION" \
+            "${icon[@]}" --files "$FILES" --assets "$ASSETS" --category "$CATEGORY" \
+            --publisher "$PUBLISHER" --out dist
+          echo "PACKAGE_FILE=dist/$NAME-$VERSION-macos-universal.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: ${{ env.PACKAGE_FILE }}
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: [prepare, linux, windows, macos]
+    # Every platform asked for built (one not asked for is skipped, which is fine).
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') && !cancelled()
+      && needs.prepare.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

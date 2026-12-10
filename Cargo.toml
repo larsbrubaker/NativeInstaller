@@ -6,9 +6,18 @@
 #
 # A product adopts it as a git submodule and path dependencies; the stub binary (icon, manifest,
 # version resources: the product's identity) stays in the product's own repo.
+#
+# The rust-apps family's desktop apps share one stub instead, `ni-setup` (each app's identity from
+# NI_SETUP_* at build time), and `ni-pack`, which packs an app's files onto it; both are tools,
+# never published. .github/workflows/rust-app-release.yml uses them.
 [workspace]
 resolver = "2"
-members = ["crates/ni-installer", "crates/ni-payload"]
+members = [
+    "crates/ni-installer",
+    "crates/ni-pack",
+    "crates/ni-payload",
+    "crates/ni-setup",
+]
 
 [workspace.package]
 edition = "2021"
@@ -55,8 +64,9 @@ tempfile = "3.27.0"
 # a crash reporter can put file and line on a crash's frames, and `panic = "unwind"` (Cargo's
 # default, pinned) so the wizard's worker thread can turn a panic into a failure page.
 #
-# The static C runtime (`-C target-feature=+crt-static`) is NOT set here: rustflags are
-# workspace-level, so each product sets it in its own `.cargo/config.toml` (see README.md).
+# The static C runtime (`-C target-feature=+crt-static`) is not a profile setting: rustflags come
+# from the `.cargo/config.toml` of the directory cargo runs in. This workspace's sets it for its
+# own builds (ni-setup's stub); a product with its own stub sets it in its own (see README.md).
 [profile.release]
 debug = "line-tables-only"
 strip = false

@@ -1,0 +1,7 @@
+# The C runtime is linked statically into everything this workspace builds for Windows MSVC: a
+# setup exe (ni-setup's stub) is the first program run on a fresh PC, which may not have the
+# Visual C++ redistributable (README.md, "How a product adopts it", step 7). A product building
+# its own stub from its own workspace sets this in its own `.cargo/config.toml`; a `RUSTFLAGS`
+# environment variable replaces this, so a build with it set must add the flag itself.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

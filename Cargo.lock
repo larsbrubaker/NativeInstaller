@@ -1741,6 +1741,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ni-pack"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ni-payload",
+ "tempfile",
+]
+
+[[package]]
 name = "ni-payload"
 version = "0.1.0"
 dependencies = [
@@ -1749,6 +1758,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "ni-setup"
+version = "0.1.0"
+dependencies = [
+ "ni-installer",
+ "ni-payload",
+ "png 0.18.1",
  "tempfile",
 ]
 
@@ -4374,3 +4393,7 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "manifold-rust"
+version = "0.19.8"

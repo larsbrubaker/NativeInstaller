@@ -1,0 +1,29 @@
+# ni-pack: makes a setup exe from a setup stub (an app's ni-setup build) and a folder of the
+# files to install, with ni-payload, adding the Noto font's license the engine's wizard needs:
+#   ni-pack --stub ni-setup.exe --dir dist/notewell --version 0.1.0 --out notewell-setup.exe
+# A crate of its own, apart from ni-setup, whose build links an administrator manifest into every
+# binary it has. Runs on any OS (ni-payload is pure Rust).
+[package]
+name = "ni-pack"
+description = "Packs a folder of files onto a NativeInstaller setup stub, making the setup exe"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "ni_pack"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ni-pack"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+ni-payload = { path = "../ni-payload" }
+anyhow.workspace = true
+# The font license is written to a scratch folder for `ni_payload::pack`, which packs files.
+tempfile.workspace = true
