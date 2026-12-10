@@ -112,6 +112,11 @@ fn a_packed_folder_unpacks_whole_with_the_font_license() {
     }
     let license = std::fs::read_to_string(installed.join(NOTO_LICENSE)).unwrap();
     assert!(license.contains("SIL Open Font License"), "{license}");
+    // The OFL goes with the font's copyright notice: Noto Sans's name table's, verbatim.
+    assert!(
+        license.contains("Copyright 2015 Google Inc. All Rights Reserved."),
+        "{license}"
+    );
 
     // Another magic's setup is not this one.
     let err = ni_payload::unpack(
