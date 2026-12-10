@@ -4,6 +4,10 @@
 //! engine carries the font (README, "Ship the font's license"); a folder with its own copy keeps
 //! that one. The magic is the rust-apps family's ([`ni_payload::RUST_APPS_MAGIC`]) unless one is
 //! given.
+//!
+//! `ni-pack --uninstaller <setup.exe> --out <uninstall.exe>` writes out the uninstaller a setup
+//! exe would install, after checking the whole payload ([`write_uninstaller`]): a release build
+//! checks its signature with it.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +20,21 @@ const NOTO_LICENSE_TEXT: &[u8] =
     include_bytes!("../../ni-installer/assets/fonts/Noto-LICENSE-OFL.txt");
 
 pub const USAGE: &str = "usage: ni-pack --stub <ni-setup.exe> --dir <folder of files to install> \
-                         --version <version> --out <setup.exe> [--magic <8 ASCII characters>]";
+                         --version <version> --out <setup.exe> [--magic <8 ASCII characters>]\n\
+                         \x20      ni-pack --uninstaller <setup.exe> --out <uninstall.exe> \
+                         [--magic <8 ASCII characters>]";
+
+/// What the command line asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Pack(Options),
+    /// Write out the uninstaller `setup` would install.
+    Uninstaller {
+        setup: PathBuf,
+        out: PathBuf,
+        magic: Magic,
+    },
+}
 
 /// What to pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +46,46 @@ pub struct Options {
     pub magic: Magic,
 }
 
-/// The options from the command line after the program's name, or why not (with [`USAGE`]).
+/// The command from the command line after the program's name, or why not (with [`USAGE`]).
+pub fn parse_command(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let args: Vec<String> = args.into_iter().collect();
+    if !args.iter().any(|arg| arg == "--uninstaller") {
+        return parse_args(args).map(Command::Pack);
+    }
+    let (mut setup, mut out) = (None, None);
+    let mut magic = ni_payload::RUST_APPS_MAGIC;
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))
+        };
+        match flag.as_str() {
+            "--uninstaller" => setup = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--magic" => magic = parse_magic(&value()?)?,
+            other => return Err(format!("{other} is not an option here\n{USAGE}")),
+        }
+    }
+    Ok(Command::Uninstaller {
+        setup: setup.ok_or_else(|| format!("--uninstaller needs a value\n{USAGE}"))?,
+        out: out.ok_or_else(|| format!("--out is required\n{USAGE}"))?,
+        magic,
+    })
+}
+
+fn parse_magic(given: &str) -> Result<Magic, String> {
+    given
+        .as_bytes()
+        .try_into()
+        .ok()
+        .filter(|_| given.is_ascii())
+        .ok_or_else(|| format!("--magic must be 8 ASCII characters, not {given:?}"))
+}
+
+/// The packing options from the command line after the program's name, or why not (with
+/// [`USAGE`]).
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let (mut stub, mut dir, mut version, mut out) = (None, None, None, None);
     let mut magic = ni_payload::RUST_APPS_MAGIC;
@@ -44,15 +101,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             "--dir" => dir = Some(PathBuf::from(value()?)),
             "--version" => version = Some(value()?),
             "--out" => out = Some(PathBuf::from(value()?)),
-            "--magic" => {
-                let given = value()?;
-                magic = given
-                    .as_bytes()
-                    .try_into()
-                    .ok()
-                    .filter(|_| given.is_ascii())
-                    .ok_or_else(|| format!("--magic must be 8 ASCII characters, not {given:?}"))?;
-            }
+            "--magic" => magic = parse_magic(&value()?)?,
             other => return Err(format!("{other} is not an option\n{USAGE}")),
         }
     }
@@ -124,6 +173,19 @@ pub fn pack(options: &Options) -> anyhow::Result<Vec<String>> {
         &options.out,
     )?;
     Ok(files.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Check `setup`'s whole payload, then write the uninstaller it would install (its stub, signed
+/// if the stub was) to `out`.
+pub fn write_uninstaller(setup: &Path, magic: &Magic, out: &Path) -> anyhow::Result<()> {
+    let mut exe =
+        std::fs::File::open(setup).with_context(|| format!("opening {}", setup.display()))?;
+    let located = ni_payload::locate(&mut exe, magic)?
+        .with_context(|| format!("{} carries no payload under this magic", setup.display()))?;
+    ni_payload::verify(&mut exe, &located)?;
+    let mut stub = Vec::new();
+    ni_payload::copy_stub(&mut exe, &located, &mut stub)?;
+    std::fs::write(out, stub).with_context(|| format!("writing {}", out.display()))
 }
 
 #[cfg(test)]

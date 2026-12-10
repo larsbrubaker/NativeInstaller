@@ -9,9 +9,10 @@
 #   `assets` folder; and <id>-<version>-windows-x86_64-setup.exe, NativeInstaller's ni-setup stub
 #   built with the app's identity, with that same folder packed onto it by ni-pack (with the Noto
 #   font's license): it installs into Program Files\<Name> with Start menu and desktop shortcuts
-#   and an Apps & Features entry, and the rust-apps launcher can unpack it too. With `sign-windows`,
-#   the app exe (before it is zipped and packed) and the setup exe (after packing) are
-#   Authenticode-signed by Azure Artifact Signing (README.md, "Signing the Windows packages").
+#   and an Apps & Features entry, and the rust-apps launcher can unpack it too. With
+#   `sign-windows`, the app exe and the setup stub (before they are zipped and packed) and the
+#   setup exe (after packing) are Authenticode-signed by Azure Artifact Signing (README.md,
+#   "Signing the Windows packages"); the uninstaller Setup installs is the signed stub.
 #   The zip and the setup exe are made in their own job (`windows-package`), apart from the cargo
 #   build, so no build script runs while the signing login is live.
 # - macOS (aarch64 + x86_64, merged with lipo): <Name>-<version>-macos-universal.zip holding
@@ -71,8 +72,9 @@
 #                         does not need, or that is not the app's to give out. A nested one is
 #                         `outer/inner`. Every other one must be checked out (`submodules`,
 #                         "recursive" for nested ones), or the archive fails. Default: none.
-#   sign-windows          sign the Windows app exe and setup exe with Azure Artifact Signing. The
-#                         caller must also grant `id-token: write`, and its repo needs the
+#   sign-windows          sign the Windows app exe, setup exe and uninstaller (the setup stub)
+#                         with Azure Artifact Signing. The caller must also grant
+#                         `id-token: write`, and its repo needs the
 #                         `windows-signing` environment with the AZURE_CLIENT_ID, AZURE_TENANT_ID
 #                         and AZURE_SUBSCRIPTION_ID secrets and a federated credential for it
 #                         (scripts/windows-signing-repo.sh does both). Default: false.
@@ -504,6 +506,7 @@ jobs:
           # Absolute Windows paths, for the signing action's `files`.
           "APP_EXE=$((Resolve-Path "$dir/$env:BIN.exe").Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SETUP_EXE=$((Get-Location).Path)\$($dir -replace '/', '\')-setup.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "STUB_EXE=$((Resolve-Path dist/ni-tools/ni-setup.exe).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Check the signing setup
         if: inputs.sign-windows
@@ -536,15 +539,18 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # Before the zip and the pack, so both carry the signed exe.
-      - name: Sign the app exe
+      # Before the zip and the pack, so both carry the signed app exe, and the installed
+      # uninstall.exe (the stub, copied back out of the setup exe) is signed too.
+      - name: Sign the app exe and the setup stub
         if: inputs.sign-windows
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ inputs.windows-signing-endpoint }}
           signing-account-name: ${{ inputs.windows-signing-account }}
           certificate-profile-name: ${{ inputs.windows-signing-profile }}
-          files: ${{ env.APP_EXE }}
+          files: |
+            ${{ env.APP_EXE }}
+            ${{ env.STUB_EXE }}
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -597,11 +603,16 @@ jobs:
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
 
+      # The uninstaller as Setup will install it: copied out of the signed setup exe by the
+      # same code, after the whole payload is checked.
       - name: Check the signatures
         if: inputs.sign-windows
         shell: pwsh
         run: |
-          foreach ($file in $env:APP_EXE, $env:SETUP_EXE) {
+          $uninstaller = "$env:RUNNER_TEMP\uninstall.exe"
+          dist/ni-tools/ni-pack.exe --uninstaller $env:SETUP_EXE --out $uninstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in $env:APP_EXE, $env:SETUP_EXE, $uninstaller) {
             $sig = Get-AuthenticodeSignature $file
             "$file : $($sig.Status), $($sig.SignerCertificate.Subject), timestamped by $($sig.TimeStamperCertificate.Subject)"
             if ($sig.Status -ne 'Valid') { Write-Error "$file is not validly signed: $($sig.StatusMessage)"; exit 1 }

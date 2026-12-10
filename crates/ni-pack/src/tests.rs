@@ -217,3 +217,66 @@ fn a_link_in_the_folder_is_refused() {
     let err = files_in(&dir).unwrap_err().to_string();
     assert!(err.contains("is a link"), "{err}");
 }
+
+#[test]
+fn the_uninstaller_command_line() {
+    let command = |line: &[&str]| parse_command(line.iter().map(|s| s.to_string()));
+    assert_eq!(
+        command(&["--uninstaller", "setup.exe", "--out", "uninstall.exe"]).unwrap(),
+        Command::Uninstaller {
+            setup: "setup.exe".into(),
+            out: "uninstall.exe".into(),
+            magic: ni_payload::RUST_APPS_MAGIC,
+        }
+    );
+    assert!(matches!(
+        command(&["--stub", "s", "--dir", "d", "--version", "1", "--out", "o"]).unwrap(),
+        Command::Pack(_)
+    ));
+    for (line, says) in [
+        (&["--uninstaller", "setup.exe"][..], "--out is required"),
+        (
+            &["--uninstaller", "s", "--out", "o", "--dir", "d"][..],
+            "--dir is not an option here",
+        ),
+        (
+            &["--uninstaller", "s", "--out", "o", "--magic", "short"][..],
+            "8 ASCII characters",
+        ),
+    ] {
+        let problem = command(line).unwrap_err();
+        assert!(problem.contains(says), "{line:?}: {problem}");
+    }
+}
+
+/// The uninstaller written out of a setup exe is its stub; a damaged setup exe writes nothing.
+#[test]
+fn a_setup_exes_uninstaller_is_written_out() {
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path().join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.exe"), b"the app").unwrap();
+    let stub = work.path().join("ni-setup.exe");
+    std::fs::write(&stub, b"not a PE file, which pack takes as it is").unwrap();
+    let setup = work.path().join("setup.exe");
+    let options = Options {
+        stub: stub.clone(),
+        dir,
+        version: "0.1.0".into(),
+        out: setup.clone(),
+        magic: ni_payload::RUST_APPS_MAGIC,
+    };
+    pack(&options).unwrap();
+    let out = work.path().join("uninstall.exe");
+    write_uninstaller(&setup, &ni_payload::RUST_APPS_MAGIC, &out).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&stub).unwrap());
+
+    let mut damaged = std::fs::read(&setup).unwrap();
+    damaged[2] ^= 0x01;
+    std::fs::write(&setup, damaged).unwrap();
+    let out = work.path().join("damaged-uninstall.exe");
+    let err = write_uninstaller(&setup, &ni_payload::RUST_APPS_MAGIC, &out).unwrap_err();
+    assert!(format!("{err:#}").contains("does not match"), "{err:#}");
+    assert!(!out.exists());
+    assert!(write_uninstaller(&stub, b"SMPSETUP", &out).is_err());
+}

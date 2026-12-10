@@ -26,7 +26,14 @@
 //! still protects the payload: the Authenticode hash covers every byte after the last section up
 //! to the certificate table, which is the payload and its trailer. Signing also rewrites the
 //! header's CheckSum and security directory, which that hash leaves out; [`copy_stub`] reads
-//! both as zeros, as they were packed, so the uninstaller still matches its SHA-256.
+//! both as they were packed, so the uninstaller still matches its SHA-256.
+//!
+//! The stub may be signed too, so the uninstaller it becomes carries a signature of its own.
+//! [`pack`] then writes its CheckSum and security directory into the setup exe as zeros (an
+//! unsigned file to signtool, which would otherwise take the stub's certificate table for the
+//! setup exe's) and keeps their values in the manifest ([`StubSignature`]); its certificate table
+//! rides along as the stub's last bytes. [`copy_stub`] puts the values back, so the uninstaller
+//! is the signed stub, byte for byte.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -67,7 +74,31 @@ pub struct Manifest {
     /// SHA-256 of the stub (the exe before the payload), lower-case hex: the installer copies
     /// the stub out as `uninstall.exe`, and checks it first like every other file.
     pub stub_sha256: String,
+    /// The signed stub's header fields, which the setup exe carries as zeros. Absent for an
+    /// unsigned stub, so its manifest reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub_signature: Option<StubSignature>,
     pub files: Vec<Entry>,
+}
+
+/// A signed stub's header fields that [`pack`] zeroes in the setup exe and [`copy_stub`] writes
+/// back: its CheckSum, and its security directory (where its certificate table starts in the
+/// stub, and its length; the table is the stub's last bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StubSignature {
+    pub checksum: u32,
+    pub certificates_at: u32,
+    pub certificates_len: u32,
+}
+
+impl StubSignature {
+    /// The security directory's 8 bytes, as they sit in the header.
+    fn directory(&self) -> [u8; 8] {
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&self.certificates_at.to_le_bytes());
+        bytes[4..].copy_from_slice(&self.certificates_len.to_le_bytes());
+        bytes
+    }
 }
 
 /// One file, at `path` under the install dir.
@@ -190,22 +221,35 @@ pub fn pack(
     }
     let mut stub_bytes =
         std::fs::read(stub).with_context(|| format!("reading {}", stub.display()))?;
-    // signtool rewrites the CheckSum of the setup exe it signs. Packed as zero, the uninstaller
-    // copied out of a signed setup exe (its CheckSum read as zero) still matches its SHA-256.
-    // Only drivers and boot-time images have their CheckSum checked.
+    // signtool rewrites the CheckSum and security directory of the setup exe it signs, so both
+    // are packed as zeros. An unsigned stub's SHA-256 is taken with them zeroed: the uninstaller
+    // copied out of a signed setup exe (both read as zeros) still matches it. A signed stub's is
+    // taken as it is, and `copy_stub` writes its values back. Only drivers and boot-time images
+    // have their CheckSum checked.
+    let mut stub_sha256 = None;
+    let mut stub_signature = None;
     if let Some(header) = pe_header(&mut io::Cursor::new(&stub_bytes)) {
-        // `copy_stub` reads a signed setup exe's security directory as zeros too, so a stub
-        // packed with one of its own would never match: the setup exe is what gets signed.
-        let security = header.security_at as usize;
-        ensure!(
-            stub_bytes
-                .get(security..security + 8)
-                .is_none_or(|directory| directory.iter().all(|&b| b == 0)),
-            "{} is signed: sign the setup exe after packing, not the stub",
-            stub.display()
-        );
-        let at = header.checksum_at as usize;
-        stub_bytes[at..at + 4].fill(0);
+        let (checksum, security) = (header.checksum_at as usize, header.security_at as usize);
+        let field =
+            |at: usize| u32::from_le_bytes(stub_bytes[at..at + 4].try_into().expect("4 bytes"));
+        let (certificates_at, certificates_len) = (field(security), field(security + 4));
+        if certificates_at != 0 || certificates_len != 0 {
+            // Its certificate table must end it: then the table is part of the stub's bytes, and
+            // signing the setup exe adds the setup exe's own after the payload.
+            ensure!(
+                u64::from(certificates_at) + u64::from(certificates_len) == stub_bytes.len() as u64,
+                "{} is signed, but its certificate table does not end the file",
+                stub.display()
+            );
+            stub_sha256 = Some(sha256_hex(&stub_bytes));
+            stub_signature = Some(StubSignature {
+                checksum: field(checksum),
+                certificates_at,
+                certificates_len,
+            });
+            stub_bytes[security..security + 8].fill(0);
+        }
+        stub_bytes[checksum..checksum + 4].fill(0);
     }
     let mut options = Lzma2Options::with_preset(PRESET);
     options.lzma_options.dict_size = DICT_SIZE;
@@ -213,7 +257,8 @@ pub fn pack(
         format: FORMAT,
         app_version: app_version.to_owned(),
         dict_size: options.lzma_options.dict_size,
-        stub_sha256: sha256_hex(&stub_bytes),
+        stub_sha256: stub_sha256.unwrap_or_else(|| sha256_hex(&stub_bytes)),
+        stub_signature,
         files: entries,
     };
     for entry in &manifest.files {
@@ -377,23 +422,38 @@ pub fn extract<R: Read + Seek>(
 
 /// Copy the stub (the setup exe without its payload: the uninstaller) to `to`, checking its
 /// SHA-256 on the way. On a mismatch `to` has received damaged bytes and must not be used.
+///
+/// The header fields signing the setup exe rewrote are read as they were packed: as zeros, or,
+/// for a signed stub, as the stub's own ([`StubSignature`]), so the uninstaller is signed too.
 pub fn copy_stub<R: Read + Seek>(
     exe: &mut R,
     located: &Located,
     to: &mut dyn Write,
 ) -> anyhow::Result<()> {
+    let damaged = "the setup file is damaged (its uninstaller does not match): download it again";
+    let patches = match (&located.manifest.stub_signature, located.signed) {
+        (Some(signature), _) => {
+            let header = pe_header(exe).context(damaged)?;
+            vec![
+                (
+                    header.checksum_at,
+                    signature.checksum.to_le_bytes().to_vec(),
+                ),
+                (header.security_at, signature.directory().to_vec()),
+            ]
+        }
+        (None, Some(header)) => vec![
+            (header.checksum_at, vec![0; 4]),
+            (header.security_at, vec![0; 8]),
+        ],
+        (None, None) => Vec::new(),
+    };
     exe.seek(SeekFrom::Start(0))?;
-    let zeroed = located.signed.map_or_else(Vec::new, |header| {
-        vec![
-            header.checksum_at..header.checksum_at + 4,
-            header.security_at..header.security_at + 8,
-        ]
-    });
     let mut stub = Hashing {
-        inner: Unsigning {
+        inner: Patching {
             inner: exe.take(located.stub_len),
             at: 0,
-            zeroed,
+            patches,
         },
         hash: Sha256::new(),
         read: 0,
@@ -402,7 +462,7 @@ pub fn copy_stub<R: Read + Seek>(
     if stub.read != located.stub_len
         || hex(&stub.hash.finalize_reset()) != located.manifest.stub_sha256
     {
-        bail!("the setup file is damaged (its uninstaller does not match): download it again");
+        bail!(damaged);
     }
     Ok(())
 }
@@ -424,22 +484,24 @@ struct Hashing<R> {
     read: u64,
 }
 
-/// A reader of a signed setup exe's stub that reads the header fields signing rewrote as zeros,
-/// giving back the stub as it was packed: an unsigned uninstaller.
-struct Unsigning<R> {
+/// A reader of a setup exe's stub that reads the header fields signing the setup exe rewrote as
+/// they were packed (`patches`: each field's offset in the file and its bytes), giving back the
+/// stub: the uninstaller, signed or not as the stub was.
+struct Patching<R> {
     inner: R,
     /// Where in the file the next byte read comes from.
     at: u64,
-    zeroed: Vec<std::ops::Range<u64>>,
+    patches: Vec<(u64, Vec<u8>)>,
 }
 
-impl<R: Read> Read for Unsigning<R> {
+impl<R: Read> Read for Patching<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         let read = self.at..self.at + n as u64;
-        for range in &self.zeroed {
-            for at in range.start.max(read.start)..range.end.min(read.end) {
-                buf[(at - read.start) as usize] = 0;
+        for (start, bytes) in &self.patches {
+            let end = start + bytes.len() as u64;
+            for at in (*start).max(read.start)..end.min(read.end) {
+                buf[(at - read.start) as usize] = bytes[(at - start) as usize];
             }
         }
         self.at = read.end;
@@ -457,331 +519,4 @@ impl<R: Read> Read for Hashing<R> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    /// A product's magic, as each passes its own.
-    pub(crate) const MAGIC: &Magic = b"NITESTSU";
-
-    pub(crate) fn setup_exe(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
-        let stub = dir.join("stub.exe");
-        std::fs::write(&stub, b"MZ this is the stub").unwrap();
-        let mut sources = Vec::new();
-        for (index, (path, bytes)) in files.iter().enumerate() {
-            let source = dir.join(format!("source{index}"));
-            std::fs::write(&source, bytes).unwrap();
-            sources.push((path.to_string(), source));
-        }
-        let out = dir.join("setup.exe");
-        pack(&stub, &sources, "1.2.3", MAGIC, &out).unwrap();
-        out
-    }
-
-    #[test]
-    fn what_is_packed_comes_back_out_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let big: Vec<u8> = (0..300_000u32)
-            .flat_map(|n| (n % 251).to_le_bytes())
-            .collect();
-        let exe = setup_exe(
-            dir.path(),
-            &[("a.exe", b"first"), ("sub/b.pdb", &big), ("empty.txt", b"")],
-        );
-        let bytes = std::fs::read(&exe).unwrap();
-        let mut file = Cursor::new(bytes.clone());
-        let located = locate(&mut file, MAGIC).unwrap().expect("a payload");
-        assert_eq!(located.manifest.app_version, "1.2.3");
-        assert_eq!(&bytes[..located.stub_len as usize], b"MZ this is the stub");
-        assert_eq!(&bytes[bytes.len() - 32..bytes.len() - 24], MAGIC);
-        // The well-known SHA-256 of "first", so the hashing is SHA-256 in lower-case hex.
-        assert_eq!(
-            located.manifest.files[0].sha256,
-            "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e"
-        );
-        verify(&mut file, &located).unwrap();
-        let mut seen = Vec::new();
-        extract(&mut file, &located, |entry, reader| {
-            let mut data = Vec::new();
-            reader.read_to_end(&mut data)?;
-            seen.push((entry.path.clone(), data));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(seen[0], ("a.exe".to_owned(), b"first".to_vec()));
-        assert_eq!(seen[1], ("sub/b.pdb".to_owned(), big));
-        assert_eq!(seen[2], ("empty.txt".to_owned(), Vec::new()));
-        assert!(bytes.len() < 300_000, "compressed: {}", bytes.len());
-    }
-
-    #[test]
-    fn a_plain_exe_has_no_payload() {
-        assert!(
-            locate(&mut Cursor::new(b"MZ just a program".to_vec()), MAGIC)
-                .unwrap()
-                .is_none()
-        );
-        assert!(locate(&mut Cursor::new(Vec::new()), MAGIC)
-            .unwrap()
-            .is_none());
-    }
-
-    /// Each product passes its own magic: one product's setup exe is no payload to another's
-    /// installer, which then treats it as it would a bare stub.
-    #[test]
-    fn another_products_setup_exe_has_no_payload_for_this_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = setup_exe(dir.path(), &[("a.exe", b"first")]);
-        let mut file = Cursor::new(std::fs::read(&exe).unwrap());
-        assert!(locate(&mut file, b"SMPSETUP").unwrap().is_none());
-        assert!(locate(&mut file, MAGIC).unwrap().is_some());
-    }
-
-    #[test]
-    fn a_damaged_download_is_refused_before_anything_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = setup_exe(
-            dir.path(),
-            &[("a.exe", b"first file"), ("b.exe", b"second file")],
-        );
-        let mut bytes = std::fs::read(&exe).unwrap();
-        // Change one byte in the middle of the compressed stream.
-        let stream_offset = locate(&mut Cursor::new(&bytes), MAGIC)
-            .unwrap()
-            .unwrap()
-            .stream_offset as usize;
-        let at = (stream_offset + bytes.len() - TRAILER_LEN as usize) / 2;
-        bytes[at] ^= 0x55;
-        let mut file = Cursor::new(bytes);
-        let located = locate(&mut file, MAGIC).unwrap().unwrap();
-        assert!(verify(&mut file, &located).is_err());
-
-        let mut truncated = std::fs::read(&exe).unwrap();
-        truncated.drain(30..40);
-        assert!(locate(&mut Cursor::new(truncated), MAGIC).is_err());
-    }
-
-    #[test]
-    fn a_damaged_stub_is_refused_and_a_good_one_copies_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = setup_exe(dir.path(), &[("a.exe", b"first file")]);
-        let bytes = std::fs::read(&exe).unwrap();
-        let mut file = Cursor::new(bytes.clone());
-        let located = locate(&mut file, MAGIC).unwrap().unwrap();
-        let mut stub = Vec::new();
-        copy_stub(&mut file, &located, &mut stub).unwrap();
-        assert_eq!(stub, b"MZ this is the stub");
-
-        let mut damaged = bytes;
-        damaged[3] ^= 0x20;
-        let mut file = Cursor::new(damaged);
-        let located = locate(&mut file, MAGIC).unwrap().unwrap();
-        let err = verify(&mut file, &located).unwrap_err();
-        assert!(
-            err.to_string().contains("uninstaller does not match"),
-            "{err}"
-        );
-        assert!(copy_stub(&mut file, &located, &mut Vec::new()).is_err());
-    }
-
-    /// Where the minimal PE32+ stub's optional header starts.
-    const OPTIONAL: usize = 0x40 + 4 + 20;
-
-    /// The smallest PE32+ header [`pe_header`] reads (DOS header, PE signature, COFF header,
-    /// optional header with 16 data directories), a CheckSum the linker set, and an odd length,
-    /// so packing must pad.
-    fn pe_stub() -> Vec<u8> {
-        let mut stub = vec![0u8; OPTIONAL + 240];
-        stub[..2].copy_from_slice(b"MZ");
-        stub[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-        stub[0x40..0x44].copy_from_slice(b"PE\0\0");
-        stub[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes());
-        stub[0x44 + 16..0x44 + 18].copy_from_slice(&240u16.to_le_bytes());
-        stub[OPTIONAL..OPTIONAL + 2].copy_from_slice(&0x20bu16.to_le_bytes());
-        stub[OPTIONAL + 64..OPTIONAL + 68].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-        stub[OPTIONAL + 108..OPTIONAL + 112].copy_from_slice(&16u32.to_le_bytes());
-        stub.extend_from_slice(b"code and data");
-        stub
-    }
-
-    fn pack_onto(dir: &Path, stub: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
-        let stub_path = dir.join("pe-stub.exe");
-        std::fs::write(&stub_path, stub).unwrap();
-        let mut sources = Vec::new();
-        for (index, (path, bytes)) in files.iter().enumerate() {
-            let source = dir.join(format!("pe-source{index}"));
-            std::fs::write(&source, bytes).unwrap();
-            sources.push((path.to_string(), source));
-        }
-        let out = dir.join("pe-setup.exe");
-        pack(&stub_path, &sources, "1.2.3", MAGIC, &out).unwrap();
-        std::fs::read(out).unwrap()
-    }
-
-    /// What signtool does to `exe`: zeros up to an 8-byte boundary, a certificate table
-    /// (a fake WIN_CERTIFICATE) appended, the security directory pointed at it, and the
-    /// CheckSum recomputed.
-    fn sign(mut exe: Vec<u8>) -> Vec<u8> {
-        exe.resize(exe.len().next_multiple_of(8), 0);
-        let table = exe.len() as u32;
-        let mut certificate = Vec::new();
-        certificate.extend_from_slice(&40u32.to_le_bytes());
-        certificate.extend_from_slice(&0x0200u16.to_le_bytes());
-        certificate.extend_from_slice(&0x0002u16.to_le_bytes());
-        certificate.extend_from_slice(&[0xc5; 32]);
-        exe.extend_from_slice(&certificate);
-        let security = OPTIONAL + 112 + 4 * 8;
-        exe[security..security + 4].copy_from_slice(&table.to_le_bytes());
-        exe[security + 4..security + 8].copy_from_slice(&40u32.to_le_bytes());
-        exe[OPTIONAL + 64..OPTIONAL + 68].copy_from_slice(&0x0abc_def0u32.to_le_bytes());
-        exe
-    }
-
-    fn unpacks(exe: &[u8]) -> Located {
-        let mut file = Cursor::new(exe.to_vec());
-        let located = locate(&mut file, MAGIC).unwrap().expect("a payload");
-        verify(&mut file, &located).unwrap();
-        let mut seen = Vec::new();
-        extract(&mut file, &located, |entry, reader| {
-            let mut data = Vec::new();
-            reader.read_to_end(&mut data)?;
-            seen.push((entry.path.clone(), data));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            seen,
-            [
-                ("a.exe".to_owned(), b"first".to_vec()),
-                ("b.txt".to_owned(), b"second".to_vec())
-            ]
-        );
-        located
-    }
-
-    const FILES: &[(&str, &[u8])] = &[("a.exe", b"first"), ("b.txt", b"second")];
-
-    #[test]
-    fn a_signed_setup_exe_installs_and_its_uninstaller_is_the_packed_stub() {
-        let dir = tempfile::tempdir().unwrap();
-        let stub = pe_stub();
-        let unsigned = pack_onto(dir.path(), &stub, FILES);
-        assert_eq!(unsigned.len() % 8, 0, "the trailer ends 8-byte aligned");
-        let located = unpacks(&unsigned);
-        assert_eq!(located.stub_len, stub.len() as u64);
-        assert!(located.signed.is_none());
-
-        let signed = sign(unsigned.clone());
-        // signtool adds no padding: the certificate table starts right after the trailer.
-        assert_eq!(signed.len(), unsigned.len() + 40);
-        assert_eq!(&signed[stub.len()..unsigned.len()], &unsigned[stub.len()..]);
-        let located = unpacks(&signed);
-        assert!(located.signed.is_some());
-        let mut uninstaller = Vec::new();
-        copy_stub(&mut Cursor::new(&signed), &located, &mut uninstaller).unwrap();
-        let mut packed = stub;
-        packed[OPTIONAL + 64..OPTIONAL + 68].fill(0);
-        assert_eq!(uninstaller, packed);
-    }
-
-    /// A signed stub is refused: `copy_stub` reads a signed setup exe's security directory as
-    /// zeros, so the uninstaller copied out of it would never match a stub packed signed.
-    #[test]
-    fn a_signed_stub_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let stub_path = dir.path().join("signed-stub.exe");
-        std::fs::write(&stub_path, sign(pe_stub())).unwrap();
-        let out = dir.path().join("setup.exe");
-        let err = pack(&stub_path, &[], "1.2.3", MAGIC, &out).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("sign the setup exe after packing, not the stub"),
-            "{err:#}"
-        );
-        assert!(!out.exists());
-    }
-
-    /// A setup exe packed before the trailer was aligned gets up to 7 zeros of signtool's padding
-    /// between its trailer and the certificate table.
-    #[test]
-    fn a_signed_setup_exe_packed_unaligned_installs() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut exe = pack_onto(dir.path(), &pe_stub(), FILES);
-        // Lengthen the payload by 3 bytes (zeros after the stream), as an unaligned pack.
-        let trailer_start = exe.len() - TRAILER_LEN as usize;
-        let mut trailer = exe.split_off(trailer_start);
-        exe.extend_from_slice(&[0; 3]);
-        let len = u64::from_le_bytes(trailer[24..32].try_into().unwrap()) + 3;
-        trailer[24..32].copy_from_slice(&len.to_le_bytes());
-        exe.extend_from_slice(&trailer);
-        assert_ne!(exe.len() % 8, 0);
-        unpacks(&exe);
-
-        let signed = sign(exe);
-        assert!(unpacks(&signed).signed.is_some());
-    }
-
-    #[test]
-    fn a_garbage_pe_header_falls_back_to_the_end_of_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let security = OPTIONAL + 112 + 4 * 8;
-        let unsigned = pack_onto(dir.path(), &pe_stub(), FILES);
-        let len = unsigned.len() as u32;
-        // A security directory past the end, one ending the file but not where the trailer is,
-        // one that overflows, and an e_lfanew past the end.
-        for (at, value) in [
-            (security, [0xff; 8]),
-            (
-                security,
-                [(len - 16).to_le_bytes(), 16u32.to_le_bytes()]
-                    .concat()
-                    .try_into()
-                    .unwrap(),
-            ),
-            (
-                security,
-                [(len - 5).to_le_bytes(), 5u32.to_le_bytes()]
-                    .concat()
-                    .try_into()
-                    .unwrap(),
-            ),
-            (0x3c, [0xf0, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
-        ] {
-            let mut exe = unsigned.clone();
-            exe[at..at + 8].copy_from_slice(&value);
-            let mut file = Cursor::new(exe);
-            let located = locate(&mut file, MAGIC).unwrap().expect("a payload");
-            assert!(located.signed.is_none());
-        }
-        // A file that is only part of a PE header carries nothing.
-        let header = &pe_stub()[..OPTIONAL + 100];
-        for cut in 0..header.len() {
-            assert!(locate(&mut Cursor::new(&header[..cut]), MAGIC)
-                .unwrap()
-                .is_none());
-        }
-    }
-
-    #[test]
-    fn paths_stay_inside_the_install_dir() {
-        let entry = |path: &str| Entry {
-            path: path.to_owned(),
-            size: 0,
-            sha256: String::new(),
-        };
-        let dir = Path::new("app");
-        assert_eq!(
-            entry("sub/file.pdb").target(dir).unwrap(),
-            dir.join("sub").join("file.pdb")
-        );
-        for bad in [
-            "../evil.exe",
-            "/abs.exe",
-            "",
-            "a/../../b",
-            r"a\..\..\b",
-            "C:/x.exe",
-        ] {
-            assert!(entry(bad).target(dir).is_err(), "{bad}");
-        }
-    }
-}
+mod tests;

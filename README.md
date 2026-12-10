@@ -37,11 +37,19 @@ trailer = magic (8 bytes) + format (u32 LE) + 0 (u32) + payload offset (u64 LE)
   signtool's padding, for a setup exe packed before the trailer was aligned), and otherwise at
   the end of the file. The signature covers the payload: the Authenticode hash includes every byte
   after the last section. Signing also rewrites the header's CheckSum and security directory;
-  `pack` stores the stub with its CheckSum zeroed and `copy_stub` reads both fields as zeros, so
-  the uninstaller copied out of a signed setup exe is the packed stub, unsigned. `pack` refuses a
-  stub that is already signed. A setup exe packed before `pack` zeroed the CheckSum, from a stub
-  whose linker set one, does not install once signed (its uninstaller no longer matches); one
-  left unsigned still does. Pack it again with this version.
+  `pack` stores the stub with both zeroed and `copy_stub` reads them as they were packed, so the
+  uninstaller copied out of a signed setup exe is the packed stub. A setup exe packed before
+  `pack` zeroed the CheckSum, from a stub whose linker set one, does not install once signed (its
+  uninstaller no longer matches); one left unsigned still does. Pack it again with this version.
+- **Sign the stub before packing** too, for a signed uninstaller (its UAC prompt then names the
+  publisher). Its certificate table must end it, as signtool leaves it. `pack` keeps the stub's
+  bytes, table and all, writes its CheckSum and security directory into the setup exe as zeros
+  (so to signtool the setup exe is unsigned and gets a signature of its own) and records their
+  values in the manifest (`stub_signature`); `copy_stub` writes them back, so `uninstall.exe` is
+  the signed stub, byte for byte, its SHA-256 checked as before. An unsigned stub's manifest has
+  no `stub_signature` and reads as it always did. Only the setup exe's own engine copies its stub
+  out; the launcher's `unpack` and an installed update helper only locate and extract, so older
+  ones handle a setup exe packed from a signed stub.
 - One solid LZMA2 stream with a 64 MiB dictionary, so an exe and its `.pdb` compress against each
   other. Installing needs that much memory.
 - Paths are relative with `/` separators; anything that could escape the install dir is refused.
@@ -358,15 +366,17 @@ The pieces it uses, each runnable by hand:
   the stub then sees no demo switch and says it is a setup program without its files.
 - **`ni-pack`**: `ni-pack --stub ni-setup.exe --dir <folder of the app's files> --version <v>
   --out <setup.exe>` packs the folder onto the stub with `RUST_APPS_MAGIC` (`--magic` for
-  another) and adds `Noto-LICENSE-OFL.txt`.
+  another) and adds `Noto-LICENSE-OFL.txt`. `ni-pack --uninstaller <setup.exe> --out <file>`
+  checks a setup exe's whole payload and writes out the uninstaller it would install.
 - **`scripts/package-macos.sh`**: builds `<Name>.app` (universal, ad-hoc signed) and its zip; its
   options are at the top of the file.
 
 ### Signing the Windows packages
 
-With `sign-windows: true` the workflow Authenticode-signs the app exe (before it is zipped and
-packed, so the zip and the installed app carry the signed exe) and the setup exe (after packing,
-so the signature covers the payload), with Microsoft's
+With `sign-windows: true` the workflow Authenticode-signs the app exe and the setup stub (before
+they are zipped and packed, so the zip and the installed app carry the signed exe, and the
+installed `uninstall.exe` is the signed stub) and the setup exe (after packing, so the signature
+covers the payload), with Microsoft's
 [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/overview) (formerly
 Trusted Signing). Microsoft keeps the key; GitHub logs in to Azure with OIDC, so no secret in any
 repo can leak or expire. The certificate is in the publisher's own name. It does not clear
@@ -375,10 +385,10 @@ identity across apps and versions.
 
 Signing runs in the `windows-package` job, which only signs, zips and packs what the `windows` job
 built: no build script from the app's dependencies runs while the Azure login is live. Each file
-is timestamped, so its signature stays valid after the short-lived certificate expires, and the
-job checks both signatures before uploading. The uninstaller that Setup installs
-(`uninstall.exe`) is the packed stub, unsigned (see "Payload format"), so its UAC prompt still
-names no publisher.
+is timestamped, so its signature stays valid after the short-lived certificate expires. Before
+uploading, the job writes out the uninstaller the signed setup exe would install
+(`ni-pack --uninstaller`) and checks the signatures of the app exe, the setup exe and that
+uninstaller.
 
 **Once, in Azure** (individual developers must be in the US or Canada; the subscription's billing
 account must be of type Individual, its name and address matching a government ID):

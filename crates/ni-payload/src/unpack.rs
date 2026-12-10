@@ -546,6 +546,7 @@ mod tests {
             app_version: "1.2.3".to_owned(),
             dict_size: crate::DICT_SIZE,
             stub_sha256: String::new(),
+            stub_signature: None,
             files: vec![entry("a.exe"), entry("b.exe")],
         };
         let json = serde_json::to_vec(&manifest).unwrap();
