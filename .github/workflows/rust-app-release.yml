@@ -67,6 +67,17 @@
 #                         does not need, or that is not the app's to give out. A nested one is
 #                         `outer/inner`. Every other one must be checked out (`submodules`,
 #                         "recursive" for nested ones), or the archive fails. Default: none.
+#   crash-reporter-url    the CrashReporter service symbols go to. Default:
+#                         https://fast.matterhackers.com/crash-reporter.
+#
+# Secrets:
+#   CRASH_REPORTER_KEY    the app's CrashReporter ingest key (optional). When given, it is in the
+#                         environment of the app's build, so the crash-report crate compiles it in
+#                         (`option_env!("CRASH_REPORTER_KEY")`); the build carries line tables
+#                         (CARGO_PROFILE_RELEASE_DEBUG=line-tables-only); and each binary's
+#                         Breakpad symbols go to the service (scripts/upload-symbols.sh, from the
+#                         PDB, the per-architecture dSYMs, or the ELF before it is stripped). No
+#                         debug information ships. Without it nothing changes.
 #
 # The caller grants `contents: write` (to publish the release). See README.md for an example.
 name: rust-app-release
@@ -137,6 +148,12 @@ on:
       source-archive-exclude:
         type: string
         default: ""
+      crash-reporter-url:
+        type: string
+        default: "https://fast.matterhackers.com/crash-reporter"
+    secrets:
+      CRASH_REPORTER_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -256,6 +273,8 @@ jobs:
       BIN: ${{ inputs.bin }}
       ID: ${{ inputs.id }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      CRASH_REPORTER_KEY: ${{ secrets.CRASH_REPORTER_KEY }}
+      CRASH_REPORTER_URL: ${{ inputs.crash-reporter-url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -297,6 +316,14 @@ jobs:
         with:
           key: release-linux-x86_64
 
+      # Only when the caller passes the app's key: line tables for the symbols, and dump_syms.
+      - name: Prepare crash reporting
+        if: env.CRASH_REPORTER_KEY != ''
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+          cargo install dump_syms --locked
+
       - name: Build and package
         shell: bash
         env:
@@ -305,6 +332,11 @@ jobs:
           ASSETS: ${{ inputs.assets }}
         run: |
           cargo build --release -p "$PACKAGE" --bin "$BIN" --target x86_64-unknown-linux-gnu
+          binary="target/x86_64-unknown-linux-gnu/release/$BIN"
+          if [ -n "$CRASH_REPORTER_KEY" ]; then
+            bash ../NativeInstaller/scripts/upload-symbols.sh "$binary"
+            strip --strip-debug "$binary"
+          fi
           name="$ID-$VERSION-linux-x86_64"
           mkdir -p "dist/$name"
           cp "target/x86_64-unknown-linux-gnu/release/$BIN" "dist/$name/"
@@ -332,6 +364,8 @@ jobs:
       BIN: ${{ inputs.bin }}
       ID: ${{ inputs.id }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      CRASH_REPORTER_KEY: ${{ secrets.CRASH_REPORTER_KEY }}
+      CRASH_REPORTER_URL: ${{ inputs.crash-reporter-url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -367,6 +401,14 @@ jobs:
             . -> target
             ../NativeInstaller -> target
 
+      # Only when the caller passes the app's key: line tables for the symbols, and dump_syms.
+      - name: Prepare crash reporting
+        if: env.CRASH_REPORTER_KEY != ''
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+          cargo install dump_syms --locked
+
       - name: Build and package the zip
         shell: pwsh
         env:
@@ -400,6 +442,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           "WINDOWS_DIR=dist/$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The PDB stays here: only its symbols leave, to the service. Rust names it after the
+      # binary with - turned into _.
+      - name: Upload the symbols
+        if: env.CRASH_REPORTER_KEY != ''
+        shell: bash
+        run: bash ../NativeInstaller/scripts/upload-symbols.sh "target/x86_64-pc-windows-msvc/release/${BIN//-/_}.pdb"
 
       # Into the folder, so the zip and the setup exe packed from it carry the same ones.
       - name: Add the third-party notices
@@ -451,6 +500,9 @@ jobs:
     needs: prepare
     if: contains(format(' {0} ', inputs.platforms), ' macos ')
     runs-on: macos-latest
+    env:
+      CRASH_REPORTER_KEY: ${{ secrets.CRASH_REPORTER_KEY }}
+      CRASH_REPORTER_URL: ${{ inputs.crash-reporter-url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -487,6 +539,16 @@ jobs:
         with:
           key: release-macos-universal
 
+      # Only when the caller passes the app's key: line tables for the symbols, and dump_syms.
+      - name: Prepare crash reporting
+        if: env.CRASH_REPORTER_KEY != ''
+        shell: bash
+        run: |
+          echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+          # A .dSYM per architecture beside each binary: the lipo'd app has two builds, two ids.
+          echo "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed" >> "$GITHUB_ENV"
+          cargo install dump_syms --locked
+
       - name: Build and package
         shell: bash
         env:
@@ -511,6 +573,20 @@ jobs:
             "${icon[@]}" --files "$FILES" --assets "$ASSETS" --category "$CATEGORY" \
             "${extra[@]}" --publisher "$PUBLISHER" --out dist
           echo "PACKAGE_FILE=dist/$NAME-$VERSION-macos-universal.zip" >> "$GITHUB_ENV"
+
+      - name: Upload the symbols
+        if: env.CRASH_REPORTER_KEY != ''
+        shell: bash
+        env:
+          BIN: ${{ inputs.bin }}
+        run: |
+          dsyms=()
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            dsym=$(find "target/$target/release" -maxdepth 1 -name "$BIN.dSYM" -o -maxdepth 1 -name "${BIN//-/_}.dSYM" | head -1)
+            if [ -z "$dsym" ]; then echo "::error::no dSYM for $BIN in target/$target/release"; exit 1; fi
+            dsyms+=("$dsym")
+          done
+          bash ../NativeInstaller/scripts/upload-symbols.sh "${dsyms[@]}"
 
       - uses: actions/upload-artifact@v7
         with:

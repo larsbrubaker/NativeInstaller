@@ -319,6 +319,14 @@ run only keeps them as workflow artifacts. `platforms: macos` builds one platfor
 submodules' files (`scripts/source-archive.sh`), for an app that must ship its source next to the
 binary, such as one that links an LGPL library in statically.
 
+**Crash reports.** An app that uses the
+[crash-report](https://github.com/larsbrubaker/crash-report-rust) crate passes its CrashReporter
+ingest key, a repository secret, with `secrets: { CRASH_REPORTER_KEY: ${{ secrets.CRASH_REPORTER_KEY }} }`
+beside `with:`. The key is then compiled into the release build only; the build carries line
+tables; and `scripts/upload-symbols.sh` sends each binary's Breakpad symbols (made by `dump_syms`
+from the PDB, the two macOS dSYMs, or the Linux ELF, which is stripped afterwards) to the service,
+which names the raw frames crash reports carry. No debug information ships.
+
 Every package carries the same third-party notices, chosen in one place,
 `scripts/add-notices.sh`: for an app that uses agg-gui, `agg-gui-THIRD_PARTY_NOTICES.md` and
 agg-gui's font licenses (`FontAwesome-`, `Noto-` and `NotoSansSymbols2-LICENSE-OFL.txt`). An app
