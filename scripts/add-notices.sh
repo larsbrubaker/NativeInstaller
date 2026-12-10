@@ -47,7 +47,9 @@ add() {
     if [ -z "$have" ]; then
         cp "$from" "$dest/$name"
         echo "added $name"
-    elif cmp -s "$from" "$have"; then
+    # Line endings aside: agg-gui's checkout is always LF (its .gitattributes), an app's may be
+    # CRLF on Windows.
+    elif cmp -s <(tr -d '\r' <"$from") <(tr -d '\r' <"$have"); then
         echo "kept $(basename "$have"), the same as agg-gui's $name"
     else
         cp "$from" "$dest/agg-gui-$name"
