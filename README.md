@@ -362,6 +362,74 @@ The pieces it uses, each runnable by hand:
 - **`scripts/package-macos.sh`**: builds `<Name>.app` (universal, ad-hoc signed) and its zip; its
   options are at the top of the file.
 
+### Signing the Windows packages
+
+With `sign-windows: true` the workflow Authenticode-signs the app exe (before it is zipped and
+packed, so the zip and the installed app carry the signed exe) and the setup exe (after packing,
+so the signature covers the payload), with Microsoft's
+[Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/overview) (formerly
+Trusted Signing). Microsoft keeps the key; GitHub logs in to Azure with OIDC, so no secret in any
+repo can leak or expire. The certificate is in the publisher's own name. It does not clear
+SmartScreen at once: reputation builds up as signed files are downloaded, and it stays with that
+identity across apps and versions.
+
+Signing runs in the `windows-package` job, which only signs, zips and packs what the `windows` job
+built: no build script from the app's dependencies runs while the Azure login is live. Each file
+is timestamped, so its signature stays valid after the short-lived certificate expires, and the
+job checks both signatures before uploading. The uninstaller that Setup installs
+(`uninstall.exe`) is the packed stub, unsigned (see "Payload format"), so its UAC prompt still
+names no publisher.
+
+**Once, in Azure** (individual developers must be in the US or Canada; the subscription's billing
+account must be of type Individual, its name and address matching a government ID):
+
+```bash
+az login
+az provider register --namespace Microsoft.CodeSigning
+az extension add --name artifact-signing
+az group create -n rust-apps-signing -l westus2
+az artifact-signing create -n <account> -g rust-apps-signing -l westus2 --sku Basic
+account_id="$(az artifact-signing show -n <account> -g rust-apps-signing --query id -o tsv)"
+az role assignment create --assignee <your sign-in> --role "Artifact Signing Identity Verifier" --scope "$account_id"
+```
+
+Then, in the Azure portal, the account's **Identity validations**: Individual, **New identity**,
+Public, and verify with Microsoft Authenticator. Once it is Completed, the certificate profile and
+the app registration GitHub logs in as, allowed to sign with that profile only:
+
+```bash
+az artifact-signing certificate-profile create -g rust-apps-signing --account-name <account> \
+  -n <profile> --profile-type PublicTrust --identity-validation-id <id from the portal>
+app_id="$(az ad app create --display-name rust-apps-github-signing --query appId -o tsv)"
+az ad sp create --id "$app_id"
+az role assignment create --assignee "$app_id" --role "Artifact Signing Certificate Profile Signer" \
+  --scope "$account_id/certificateProfiles/<profile>"
+```
+
+Set the defaults of `windows-signing-endpoint` (the region's, `https://wus2.codesigning.azure.net`
+for West US 2), `windows-signing-account` and `windows-signing-profile` in `rust-app-release.yml`.
+
+**Once per app repo**, `SIGNING_APP_ID=$app_id scripts/windows-signing-repo.sh <repo>...` adds
+the repo's federated credential (subject `repo:<owner>/<repo>:environment:windows-signing`), its
+`windows-signing` environment (deployable from `v*` tags and `main` only) and that environment's
+three `AZURE_*` secrets. An app registration holds at most 20 federated credentials. Then the
+app's `release.yml`:
+
+```yaml
+permissions:
+  contents: write
+  id-token: write          # the Azure login
+
+jobs:
+  release:
+    uses: larsbrubaker/NativeInstaller/.github/workflows/rust-app-release.yml@main
+    with:
+      # ...
+      sign-windows: true
+```
+
+A manual run from `main` signs too, so try one before tagging a release.
+
 ## Gates
 
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and

@@ -9,7 +9,11 @@
 #   `assets` folder; and <id>-<version>-windows-x86_64-setup.exe, NativeInstaller's ni-setup stub
 #   built with the app's identity, with that same folder packed onto it by ni-pack (with the Noto
 #   font's license): it installs into Program Files\<Name> with Start menu and desktop shortcuts
-#   and an Apps & Features entry, and the rust-apps launcher can unpack it too.
+#   and an Apps & Features entry, and the rust-apps launcher can unpack it too. With `sign-windows`,
+#   the app exe (before it is zipped and packed) and the setup exe (after packing) are
+#   Authenticode-signed by Azure Artifact Signing (README.md, "Signing the Windows packages").
+#   The zip and the setup exe are made in their own job (`windows-package`), apart from the cargo
+#   build, so no build script runs while the signing login is live.
 # - macOS (aarch64 + x86_64, merged with lipo): <Name>-<version>-macos-universal.zip holding
 #   <Name>.app, made by NativeInstaller's scripts/package-macos.sh (ad-hoc signed, not notarized).
 #
@@ -67,8 +71,17 @@
 #                         does not need, or that is not the app's to give out. A nested one is
 #                         `outer/inner`. Every other one must be checked out (`submodules`,
 #                         "recursive" for nested ones), or the archive fails. Default: none.
+#   sign-windows          sign the Windows app exe and setup exe with Azure Artifact Signing. The
+#                         caller must also grant `id-token: write`, and its repo needs the
+#                         `windows-signing` environment with the AZURE_CLIENT_ID, AZURE_TENANT_ID
+#                         and AZURE_SUBSCRIPTION_ID secrets and a federated credential for it
+#                         (scripts/windows-signing-repo.sh does both). Default: false.
+#   windows-signing-endpoint, windows-signing-account, windows-signing-profile
+#                         the Artifact Signing account's regional endpoint, the account's name and
+#                         its certificate profile's name. Defaults: Lars Brubaker's account.
 #
-# The caller grants `contents: write` (to publish the release). See README.md for an example.
+# The caller grants `contents: write` (to publish the release), and `id-token: write` with
+# `sign-windows`. See README.md for an example.
 name: rust-app-release
 
 on:
@@ -137,14 +150,31 @@ on:
       source-archive-exclude:
         type: string
         default: ""
+      sign-windows:
+        type: boolean
+        default: false
+      # TODO(signing): fill these in once the Artifact Signing account and its certificate profile
+      # exist; until then `sign-windows` fails at "Check the signing setup", naming what is empty.
+      windows-signing-endpoint:
+        type: string
+        default: ""
+      windows-signing-account:
+        type: string
+        default: ""
+      windows-signing-profile:
+        type: string
+        default: ""
 
-permissions:
-  contents: read
+# No workflow-wide `permissions:`: each job sets its own, except windows-package, which takes the
+# caller's. With signing it needs `id-token: write`, and a job of a called workflow that asks for
+# a permission fails every caller that does not grant it, signing or not.
 
 jobs:
   # The version, the tag check and the inputs each platform needs, once, before any build.
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       # The siblings at their pinned commits: `owner/repo@sha`, separated by spaces.
@@ -251,6 +281,8 @@ jobs:
     # older one runs on more distros; and ubuntu-latest's move to 26.04 left apt without
     # libasound2-dev and libudev-dev.
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     env:
       PACKAGE: ${{ inputs.package }}
       BIN: ${{ inputs.bin }}
@@ -327,6 +359,8 @@ jobs:
     needs: prepare
     if: contains(format(' {0} ', inputs.platforms), ' windows ')
     runs-on: windows-latest
+    permissions:
+      contents: read
     env:
       PACKAGE: ${{ inputs.package }}
       BIN: ${{ inputs.bin }}
@@ -406,11 +440,7 @@ jobs:
         shell: bash
         run: bash ../NativeInstaller/scripts/add-notices.sh "$WINDOWS_DIR"
 
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive -Path $env:WINDOWS_DIR -DestinationPath "$env:WINDOWS_DIR.zip"
-
-      - name: Build the setup exe
+      - name: Build ni-setup and ni-pack
         shell: pwsh
         env:
           NI_SETUP_NAME: ${{ inputs.name }}
@@ -423,7 +453,6 @@ jobs:
           $env:NI_SETUP_EXE = "$env:BIN.exe"
           $env:NI_SETUP_VERSION = $env:VERSION
           $env:NI_SETUP_ICON = (Resolve-Path $env:ICO).Path
-          $app = (Get-Location).Path
           Push-Location ../NativeInstaller
           # NativeInstaller's own toolchain (rust-toolchain.toml) and static C runtime
           # (.cargo/config.toml) apply here.
@@ -432,12 +461,152 @@ jobs:
           cargo build --release -p ni-pack
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
-          ../NativeInstaller/target/release/ni-pack.exe `
-            --stub ../NativeInstaller/target/release/ni-setup.exe `
-            --dir "$app/$env:WINDOWS_DIR" `
+          # Handed to windows-package beside the app's folder (ni-pack's Noto license is compiled
+          # in, so the two exes need nothing else).
+          New-Item -ItemType Directory -Force -Path dist/ni-tools | Out-Null
+          Copy-Item ../NativeInstaller/target/release/ni-setup.exe, ../NativeInstaller/target/release/ni-pack.exe dist/ni-tools/
+
+      # The unsigned folder and the tools, for windows-package. Not a release file: the release
+      # job leaves out every artifact named build-*.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  # Signs (with `sign-windows`), zips and packs what the windows job built. Its own job so the
+  # signing login is never live while code from the cargo build can run: it runs only PowerShell,
+  # ni-pack and Microsoft's signing action. No `permissions:` of its own (see the top of `jobs`).
+  windows-package:
+    name: windows package
+    needs: [prepare, windows]
+    # The signing action supports windows-2025 and windows-2022 only.
+    runs-on: windows-2025
+    # The environment's secrets are the Azure login's, and its name is in the federated
+    # credential's subject (`repo:<owner>/<repo>:environment:windows-signing`). Unsigned, none.
+    environment: ${{ inputs.sign-windows && 'windows-signing' || '' }}
+    env:
+      BIN: ${{ inputs.bin }}
+      ID: ${{ inputs.id }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-windows-x86_64
+          path: dist
+
+      - name: Name the files
+        shell: pwsh
+        run: |
+          $dir = "dist/$env:ID-$env:VERSION-windows-x86_64"
+          "WINDOWS_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Absolute Windows paths, for the signing action's `files`.
+          "APP_EXE=$((Resolve-Path "$dir/$env:BIN.exe").Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SETUP_EXE=$((Get-Location).Path)\$($dir -replace '/', '\')-setup.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Check the signing setup
+        if: inputs.sign-windows
+        shell: bash
+        env:
+          ENDPOINT: ${{ inputs.windows-signing-endpoint }}
+          ACCOUNT: ${{ inputs.windows-signing-account }}
+          PROFILE: ${{ inputs.windows-signing-profile }}
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          problems=0
+          problem() { echo "::error::$1"; problems=1; }
+          [ -n "$ENDPOINT" ] || problem "sign-windows needs windows-signing-endpoint"
+          [ -n "$ACCOUNT" ] || problem "sign-windows needs windows-signing-account"
+          [ -n "$PROFILE" ] || problem "sign-windows needs windows-signing-profile"
+          for secret in CLIENT_ID TENANT_ID SUBSCRIPTION_ID; do
+            [ -n "${!secret}" ] || problem "sign-windows needs the secret AZURE_$secret in this repo's windows-signing environment (scripts/windows-signing-repo.sh)"
+          done
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] \
+            || problem "sign-windows needs the calling workflow to grant 'id-token: write'"
+          exit $problems
+
+      - name: Azure login
+        if: inputs.sign-windows
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Before the zip and the pack, so both carry the signed exe.
+      - name: Sign the app exe
+        if: inputs.sign-windows
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ inputs.windows-signing-endpoint }}
+          signing-account-name: ${{ inputs.windows-signing-account }}
+          certificate-profile-name: ${{ inputs.windows-signing-profile }}
+          files: ${{ env.APP_EXE }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # The Azure CLI session from azure/login, and nothing else.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path $env:WINDOWS_DIR -DestinationPath "$env:WINDOWS_DIR.zip"
+
+      - name: Pack the setup exe
+        shell: pwsh
+        run: |
+          dist/ni-tools/ni-pack.exe `
+            --stub dist/ni-tools/ni-setup.exe `
+            --dir $env:WINDOWS_DIR `
             --version $env:VERSION `
-            --out "$app/$env:WINDOWS_DIR-setup.exe"
+            --out $env:SETUP_EXE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # After packing: the signature covers the payload (README.md, "Payload format").
+      - name: Sign the setup exe
+        if: inputs.sign-windows
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ inputs.windows-signing-endpoint }}
+          signing-account-name: ${{ inputs.windows-signing-account }}
+          certificate-profile-name: ${{ inputs.windows-signing-profile }}
+          files: ${{ env.SETUP_EXE }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Check the signatures
+        if: inputs.sign-windows
+        shell: pwsh
+        run: |
+          foreach ($file in $env:APP_EXE, $env:SETUP_EXE) {
+            $sig = Get-AuthenticodeSignature $file
+            "$file : $($sig.Status), $($sig.SignerCertificate.Subject), timestamped by $($sig.TimeStamperCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { Write-Error "$file is not validly signed: $($sig.StatusMessage)"; exit 1 }
+            if (-not $sig.TimeStamperCertificate) { Write-Error "$file has no timestamp"; exit 1 }
+          }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -451,6 +620,8 @@ jobs:
     needs: prepare
     if: contains(format(' {0} ', inputs.platforms), ' macos ')
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -522,6 +693,8 @@ jobs:
     needs: prepare
     if: inputs.source-archive
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -555,7 +728,7 @@ jobs:
 
   release:
     name: publish release
-    needs: [prepare, linux, windows, macos, source]
+    needs: [prepare, linux, windows, windows-package, macos, source]
     # Every platform asked for built (one not asked for is skipped, which is fine).
     if: >-
       startsWith(github.ref, 'refs/tags/v') && !cancelled()
@@ -567,8 +740,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: packages
-          merge-multiple: true
+          path: artifacts
+
+      # One folder per artifact; build-* are the windows job's hand-off to windows-package.
+      - name: Gather the packages
+        shell: bash
+        run: |
+          mkdir packages
+          for dir in artifacts/*/; do
+            case "$(basename "$dir")" in build-*) continue ;; esac
+            mv "$dir"* packages/
+          done
+          ls -l packages
 
       - uses: softprops/action-gh-release@v2
         with:
