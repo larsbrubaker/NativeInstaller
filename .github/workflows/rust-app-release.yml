@@ -41,6 +41,8 @@
 #   publisher             Default: Lars Brubaker.
 #   set-exe-icon          set the Windows .exe's icon with rcedit; false for an app whose build
 #                         embeds its own. Default: true.
+#   submodules            passed to actions/checkout: "true" (or "recursive") for an app whose
+#                         workspace builds from a git submodule in its repo. Default: "false".
 #   native-installer-ref  the NativeInstaller branch or tag to build ni-setup, ni-pack and the
 #                         macOS script from. Default: main.
 #
@@ -101,6 +103,9 @@ on:
       native-installer-ref:
         type: string
         default: "main"
+      submodules:
+        type: string
+        default: "false"
 
 permissions:
   contents: read
@@ -113,6 +118,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: ${{ inputs.submodules }}
 
       - name: Check the inputs
         shell: bash
@@ -193,6 +200,8 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: ${{ inputs.submodules }}
 
       - name: Clone the sibling repos
         shell: bash
@@ -258,6 +267,8 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: ${{ inputs.submodules }}
 
       - name: Clone the sibling repos and NativeInstaller
         shell: bash
@@ -363,6 +374,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: ${{ inputs.submodules }}
 
       - name: Clone the sibling repos and NativeInstaller
         shell: bash
