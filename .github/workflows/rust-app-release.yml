@@ -38,6 +38,9 @@
 #                         own name (in Contents/Resources on macOS). Default: none.
 #   linux-packages        apt packages the Linux build needs: `libgtk-3-dev`. Default: none.
 #   macos-category        LSApplicationCategoryType. Default: public.app-category.utilities.
+#   macos-plist-extra     a file in the app's repo of more Info.plist entries (`<key>`s and their
+#                         values, as in a plist) for its top-level <dict>: `LSUIElement`, say. A
+#                         key the bundle's plist already has is an error. Default: none.
 #   publisher             Default: Lars Brubaker.
 #   set-exe-icon          set the Windows .exe's icon with rcedit; false for an app whose build
 #                         embeds its own. Default: true.
@@ -94,6 +97,9 @@ on:
       macos-category:
         type: string
         default: "public.app-category.utilities"
+      macos-plist-extra:
+        type: string
+        default: ""
       publisher:
         type: string
         default: "Lars Brubaker"
@@ -130,6 +136,7 @@ jobs:
           PNG: ${{ inputs.png }}
           ICNS: ${{ inputs.icns }}
           GUID: ${{ inputs.uninstall-guid }}
+          PLIST_EXTRA: ${{ inputs.macos-plist-extra }}
         run: |
           problems=0
           problem() { echo "::error::$1"; problems=1; }
@@ -150,6 +157,9 @@ jobs:
               [ -f "$ICNS" ] || problem "icns '$ICNS' is not in the repo"
             else
               [ -n "$PNG" ] && [ -f "$PNG" ] || problem "macos needs icns, or png to make one from (got '$PNG')"
+            fi
+            if [ -n "$PLIST_EXTRA" ]; then
+              [ -f "$PLIST_EXTRA" ] || problem "macos-plist-extra '$PLIST_EXTRA' is not in the repo"
             fi
           fi
           exit $problems
@@ -417,13 +427,14 @@ jobs:
           FILES: ${{ inputs.files }}
           ASSETS: ${{ inputs.assets }}
           CATEGORY: ${{ inputs.macos-category }}
+          PLIST_EXTRA: ${{ inputs.macos-plist-extra }}
           PUBLISHER: ${{ inputs.publisher }}
         run: |
           if [ -n "$ICNS" ]; then icon=(--icns "$ICNS"); else icon=(--png "$PNG"); fi
           bash ../NativeInstaller/scripts/package-macos.sh \
             --name "$NAME" --id "$ID" --package "$PACKAGE" --bin "$BIN" --version "$VERSION" \
             "${icon[@]}" --files "$FILES" --assets "$ASSETS" --category "$CATEGORY" \
-            --publisher "$PUBLISHER" --out dist
+            --plist-extra "$PLIST_EXTRA" --publisher "$PUBLISHER" --out dist
           echo "PACKAGE_FILE=dist/$NAME-$VERSION-macos-universal.zip" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7

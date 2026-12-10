@@ -25,12 +25,15 @@
 #   --assets <dir>        a folder the app reads at run time, copied into Contents/Resources
 #   --category <type>     LSApplicationCategoryType (default: public.app-category.utilities)
 #   --publisher <name>    for the copyright line (default: Lars Brubaker)
+#   --plist-extra <file>  more Info.plist entries (<key>...</key> and its value, as in a plist),
+#                         added inside the top-level <dict>. Must not repeat a key this script
+#                         writes (any <key> in the file, nested ones too): that is an error.
 #   --out <dir>           where the .app and the zip go (default: dist)
 #
 # Needs both Rust targets: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 set -euo pipefail
 
-name="" id="" package="" bin="" version="" icns="" png="" assets=""
+name="" id="" package="" bin="" version="" icns="" png="" assets="" plist_extra=""
 files="README.md LICENSE"
 category="public.app-category.utilities"
 publisher="Lars Brubaker"
@@ -53,6 +56,7 @@ while [ $# -gt 0 ]; do
         --category) category="$2" ;;
         --publisher) publisher="$2" ;;
         --out) out="$2" ;;
+        --plist-extra) plist_extra="$2" ;;
         *)
             echo "unknown option $1 (see the top of $0)" >&2
             exit 2
@@ -68,6 +72,10 @@ for required in name id package bin version; do
 done
 if [ -z "$icns" ] && [ -z "$png" ]; then
     echo "give the icon: --icns <file> or --png <file>" >&2
+    exit 2
+fi
+if [ -n "$plist_extra" ] && [ ! -f "$plist_extra" ]; then
+    echo "--plist-extra: no file $plist_extra" >&2
     exit 2
 fi
 
@@ -110,7 +118,8 @@ if [ -n "$assets" ]; then
     cp -R "${assets%/}" "$app/Contents/Resources/"
 fi
 
-cat > "$app/Contents/Info.plist" <<EOF
+plist="$app/Contents/Info.plist"
+cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -143,10 +152,22 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright (c) $(xml "$publisher").</string>
-</dict>
-</plist>
 EOF
-plutil -lint "$app/Contents/Info.plist"
+if [ -n "$plist_extra" ]; then
+    # A repeated key is not caught by plutil -lint, and which copy macOS reads is not defined.
+    keys() { grep -o '<key>[^<]*</key>' "$1" | sort -u; }
+    repeated="$(comm -12 <(keys "$plist") <(keys "$plist_extra"))"
+    if [ -n "$repeated" ]; then
+        echo "--plist-extra $plist_extra repeats keys this script writes:" >&2
+        echo "$repeated" >&2
+        exit 1
+    fi
+    cat "$plist_extra" >> "$plist"
+    # $(...) drops a trailing newline, so this is empty when the file ends with one.
+    [ -z "$(tail -c 1 "$plist_extra")" ] || echo >> "$plist"
+fi
+printf '</dict>\n</plist>\n' >> "$plist"
+plutil -lint "$plist"
 codesign --force --deep --sign - "$app"
 
 zip="$out/$name-$version-macos-universal.zip"
