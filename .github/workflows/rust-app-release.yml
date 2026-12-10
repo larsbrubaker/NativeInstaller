@@ -30,7 +30,9 @@
 #   bin                   that package's binary: notewell (required)
 #   siblings              repos to clone beside the app (its [patch.crates-io] paths), separated by
 #                         spaces: `agg-gui agg-rust tess2-rust`; a bare name is larsbrubaker's,
-#                         `owner/repo` anyone's. Default: none.
+#                         `owner/repo` anyone's. Each is pinned once, to its default branch's
+#                         commit when the run starts, and every job builds that commit. Default:
+#                         none.
 #   ico                   the Windows .ico, relative to the app's repo (required for windows)
 #   png                   a square PNG icon: the Linux package's, and the macOS icon's source when
 #                         there is no `icns` (512 or 1024 pixels is best) (required for linux, and
@@ -56,8 +58,9 @@
 #                         macOS script from. Default: main.
 #   source-archive        also make <id>-<version>-source.tar.gz, the full source at the built
 #                         commit with every submodule's files at its pinned commit, in one folder
-#                         <id>-<version>/ (scripts/source-archive.sh): for an app that must ship
-#                         its source, as with an LGPL library linked in statically. GitHub's own
+#                         <id>-<version>/ (scripts/source-archive.sh), and SIBLINGS.txt in it: each
+#                         sibling's URL and the commit built. For an app that must ship its
+#                         source, as with an LGPL library linked in statically. GitHub's own
 #                         source zip leaves submodules out. Default: false.
 #   source-archive-exclude
 #                         submodule paths to leave out of it, separated by spaces: one the build
@@ -144,6 +147,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # The siblings at their pinned commits: `owner/repo@sha`, separated by spaces.
+      siblings: ${{ steps.siblings.outputs.pinned }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -186,14 +191,32 @@ jobs:
           fi
           exit $problems
 
-      - name: Clone the sibling repos
+      # Each sibling's commit, once: every job builds (and the source archive records) the same
+      # ones, so one release cannot mix commits and its source can be rebuilt.
+      - name: Pin and clone the sibling repos
+        id: siblings
         shell: bash
         env:
           SIBLINGS: ${{ inputs.siblings }}
         run: |
+          PINNED=""
           for repo in $SIBLINGS; do
             case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
-            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+            sha="$(git ls-remote "https://github.com/$repo.git" HEAD | cut -f1)"
+            if [ -z "$sha" ]; then
+              echo "::error::no HEAD commit for sibling $repo"
+              exit 1
+            fi
+            PINNED="${PINNED:+$PINNED }$repo@$sha"
+          done
+          echo "pinned=$PINNED" >> "$GITHUB_OUTPUT"
+          for pin in $PINNED; do
+            repo="${pin%@*}" sha="${pin##*@}"
+            dir="../${repo##*/}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            echo "$repo at $sha"
           done
 
       - name: Version
@@ -241,12 +264,16 @@ jobs:
       - name: Clone the sibling repos and NativeInstaller
         shell: bash
         env:
-          SIBLINGS: ${{ inputs.siblings }}
+          PINNED: ${{ needs.prepare.outputs.siblings }}
           NI_REF: ${{ inputs.native-installer-ref }}
         run: |
-          for repo in $SIBLINGS; do
-            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
-            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          for pin in $PINNED; do
+            repo="${pin%@*}" sha="${pin##*@}"
+            dir="../${repo##*/}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            echo "$repo at $sha"
           done
           if [ ! -d ../NativeInstaller ]; then
             git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
@@ -313,12 +340,16 @@ jobs:
       - name: Clone the sibling repos and NativeInstaller
         shell: bash
         env:
-          SIBLINGS: ${{ inputs.siblings }}
+          PINNED: ${{ needs.prepare.outputs.siblings }}
           NI_REF: ${{ inputs.native-installer-ref }}
         run: |
-          for repo in $SIBLINGS; do
-            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
-            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          for pin in $PINNED; do
+            repo="${pin%@*}" sha="${pin##*@}"
+            dir="../${repo##*/}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            echo "$repo at $sha"
           done
           if [ ! -d ../NativeInstaller ]; then
             git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
@@ -428,12 +459,16 @@ jobs:
       - name: Clone the sibling repos and NativeInstaller
         shell: bash
         env:
-          SIBLINGS: ${{ inputs.siblings }}
+          PINNED: ${{ needs.prepare.outputs.siblings }}
           NI_REF: ${{ inputs.native-installer-ref }}
         run: |
-          for repo in $SIBLINGS; do
-            case "$repo" in */*) ;; *) repo="larsbrubaker/$repo" ;; esac
-            git clone --depth 1 "https://github.com/$repo.git" "../${repo##*/}"
+          for pin in $PINNED; do
+            repo="${pin%@*}" sha="${pin##*@}"
+            dir="../${repo##*/}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            echo "$repo at $sha"
           done
           if [ ! -d ../NativeInstaller ]; then
             git clone --depth 1 --branch "$NI_REF" https://github.com/larsbrubaker/NativeInstaller.git ../NativeInstaller
@@ -507,8 +542,9 @@ jobs:
           ID: ${{ inputs.id }}
           VERSION: ${{ needs.prepare.outputs.version }}
           EXCLUDE: ${{ inputs.source-archive-exclude }}
+          PINNED: ${{ needs.prepare.outputs.siblings }}
         run: |
-          bash ../NativeInstaller/scripts/source-archive.sh "$ID-$VERSION" "dist/$ID-$VERSION-source.tar.gz" "$EXCLUDE"
+          bash ../NativeInstaller/scripts/source-archive.sh "$ID-$VERSION" "dist/$ID-$VERSION-source.tar.gz" "$EXCLUDE" "$PINNED"
           echo "PACKAGE_FILE=dist/$ID-$VERSION-source.tar.gz" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7

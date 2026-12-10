@@ -6,20 +6,25 @@
 # no build output, untracked file or .git folder can. .github/workflows/rust-app-release.yml calls
 # it from the app's repo root:
 #
-#   ../NativeInstaller/scripts/source-archive.sh notewell-0.1.0 dist/notewell-0.1.0-source.tar.gz "docs/reference"
+#   ../NativeInstaller/scripts/source-archive.sh notewell-0.1.0 dist/notewell-0.1.0-source.tar.gz \
+#       "docs/reference" "larsbrubaker/agg-gui@<commit> larsbrubaker/agg-rust@<commit>"
 #
 # The third argument lists submodule paths (relative to the app's repo root, separated by spaces)
 # to leave out: one the build does not need, or that is not the app's to redistribute. Every other
 # submodule must be checked out, or the archive would be missing source: that is an error.
+#
+# The fourth lists the sibling repos the build clones beside the app, as `owner/repo@commit`. They
+# are not put in the archive; SIBLINGS.txt at its top says which commit of each to clone beside it.
 set -euo pipefail
 
-if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-    echo "usage: $0 <folder name> <out .tar.gz> [excluded submodule paths], from the app's repo root" >&2
+if [ $# -lt 2 ] || [ $# -gt 4 ]; then
+    echo "usage: $0 <folder name> <out .tar.gz> [excluded submodule paths] [owner/repo@commit siblings], from the app's repo root" >&2
     exit 2
 fi
 folder="$1"
 out="$2"
 exclude=" ${3:-} "
+siblings="${4:-}"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -30,7 +35,8 @@ archive() {
     local repo="$1" commit="$2" rel="$3"
     mkdir -p "$stage/$folder/$rel"
     git -C "$repo" archive --format=tar "$commit" | tar -x -C "$stage/$folder/$rel"
-    [ -f "$repo/.gitmodules" ] || return 0
+    # The .gitmodules of the commit archived, not of the working tree.
+    git -C "$repo" cat-file -e "$commit:.gitmodules" 2>/dev/null || return 0
     local key path sub pinned
     while read -r key path; do
         sub="${rel}${path}"
@@ -48,10 +54,27 @@ archive() {
         fi
         echo "adding submodule $sub at $pinned"
         archive "$repo/$path" "$pinned" "$sub/"
-    done < <(git -C "$repo" config -f .gitmodules --get-regexp '^submodule\..*\.path$' | tr -d '\r')
+    done < <(git -C "$repo" config --blob "$commit:.gitmodules" --get-regexp '^submodule\..*\.path$' | tr -d '\r')
 }
 
 archive . HEAD ""
+if [ -n "${siblings// /}" ]; then
+    list="$stage/$folder/SIBLINGS.txt"
+    if [ -e "$list" ]; then
+        echo "the repo has its own SIBLINGS.txt: the sibling list would replace it" >&2
+        exit 1
+    fi
+    {
+        echo "The repos this source builds against, cloned beside its folder (its Cargo.toml's"
+        echo "[patch] paths), at the commits it was built with. For each line:"
+        echo "  git clone <url> && git -C <repo name> checkout <commit>"
+        echo
+        for pin in $siblings; do
+            echo "https://github.com/${pin%@*}.git ${pin##*@}"
+        done
+    } > "$list"
+    echo "recorded the siblings in SIBLINGS.txt"
+fi
 mkdir -p "$(dirname "$out")"
 tar -czf "$out" -C "$stage" "$folder"
 echo "wrote $out"
