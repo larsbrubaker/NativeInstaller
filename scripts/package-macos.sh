@@ -126,8 +126,10 @@ EOF
 # The top-level keys of the plist entries in file $1, one a line: a key inside a nested <dict>
 # (a CFBundleURLTypes entry's, say) is not one.
 top_keys() {
-    grep -oE '<key>[^<]*</key>|<dict>|</dict>' "$1" \
-        | awk '$0 == "<dict>" { depth++; next } $0 == "</dict>" { depth--; next } depth == 0'
+    # A fragment with no keys at all (empty, or only a comment) has none: grep's "no match" is
+    # not an error here.
+    { grep -oE '<key>[^<]*</key>|</?dict[[:space:]]*>' "$1" || true; } \
+        | awk '/^<dict/ { depth++; next } /^<\/dict/ { depth--; next } depth == 0'
 }
 
 # Before the build, so a mistake fails in seconds: a repeated key is not caught by plutil -lint,

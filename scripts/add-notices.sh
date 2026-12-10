@@ -26,7 +26,8 @@ fi
 dest="$1"
 
 agg_gui="$(cargo metadata --format-version 1 \
-    | jq -r '[.packages[] | select(.name == "agg-gui")][0].manifest_path // empty')"
+    | jq -r '[.packages[] | select(.name == "agg-gui")][0].manifest_path // empty' \
+    | tr -d '\r')"
 if [ -z "$agg_gui" ]; then
     echo "no agg-gui in this workspace: no notices to add"
     exit 0
@@ -57,8 +58,13 @@ add() {
     fi
 }
 
-cp "$agg_gui/THIRD_PARTY_NOTICES.md" "$dest/agg-gui-THIRD_PARTY_NOTICES.md"
-echo "added agg-gui-THIRD_PARTY_NOTICES.md"
+# agg-gui before 0.8.2 has no THIRD_PARTY_NOTICES.md.
+if [ -f "$agg_gui/THIRD_PARTY_NOTICES.md" ]; then
+    cp "$agg_gui/THIRD_PARTY_NOTICES.md" "$dest/agg-gui-THIRD_PARTY_NOTICES.md"
+    echo "added agg-gui-THIRD_PARTY_NOTICES.md"
+else
+    echo "warning: $agg_gui has no THIRD_PARTY_NOTICES.md (agg-gui before 0.8.2): not added" >&2
+fi
 shopt -s nullglob
 for license in "$agg_gui"/assets/fonts/*LICENSE*; do
     add "$license" "$(basename "$license")"
