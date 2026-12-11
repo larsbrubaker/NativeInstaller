@@ -23,19 +23,29 @@ url="${CRASH_REPORTER_URL:-https://fast.matterhackers.com/crash-reporter}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The key goes in a header read from a file in the private temporary folder, never on the
+# command line or in the log. (Not a `<(...)` pipe: the Windows curl cannot read Git Bash's
+# /proc path.)
+(umask 077 && printf 'X-CrashReporter-Key: %s\n' "$CRASH_REPORTER_KEY" > "$work/header")
+
+index=0
 for input in "$@"; do
     if [ ! -e "$input" ]; then
         echo "::error::no debug file at $input" >&2
         exit 1
     fi
-    sym="$work/$(basename "$input").sym"
+    # Numbered: macOS's two dSYMs (one per architecture) share a name.
+    index=$((index + 1))
+    name="$(basename "$input").sym"
+    sym="$work/$index-$name"
     dump_syms "$input" > "$sym"
-    echo "$(head -1 "$sym")"
+    head -1 "$sym"
     gzip -9 "$sym"
-    # The key goes in a header from the environment, never on the command line or in the log.
-    curl --silent --show-error --fail-with-body \
-        -H @<(printf 'X-CrashReporter-Key: %s\n' "$CRASH_REPORTER_KEY") \
-        -F "file=@$sym.gz;filename=$(basename "$sym").gz" \
-        "$url/api/v1/symbols"
+    # From inside the folder, with bare names: the Windows curl cannot open Git Bash's /tmp
+    # paths inside `@...` arguments.
+    (cd "$work" && curl --silent --show-error --fail-with-body \
+        -H @header \
+        -F "file=@$index-$name.gz;filename=$name.gz" \
+        "$url/api/v1/symbols")
     echo
 done
