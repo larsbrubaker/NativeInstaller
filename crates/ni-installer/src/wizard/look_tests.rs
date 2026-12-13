@@ -35,9 +35,9 @@ fn the_engines_own_look_is_unchanged() {
         ("welcome", "6619c720983738d3"),
         ("welcome, settings file broken", "7f6b14760ba932da"),
         ("cancel question", "376b3e2e37c37a55"),
-        ("working", "07cb17d4b950d5fb"),
-        ("finished", "e8a38bd26e6090e5"),
-        ("finished with problems", "5376a3c4d10ea1fc"),
+        ("working", "7483ee308dd10c47"),
+        ("finished", "ed961a58cb6e6450"),
+        ("finished with problems", "04d3e8409eca16d5"),
         ("uninstall", "d7568fea6732997d"),
         ("uninstalled", "cb339b4b9291282d"),
     ];

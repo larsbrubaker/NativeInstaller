@@ -8,7 +8,10 @@
 [package]
 name = "ni-installer"
 edition.workspace = true
-version.workspace = true
+# Its own version, not the workspace's: its public API carries agg-gui types (`Color`, the wizard's
+# `Box<dyn Widget>`), so a new agg-gui minor is a breaking release of this crate while ni-payload
+# (no agg-gui) stays where it is.
+version = "0.2.0"
 # Published (crates.io) so a product can depend on it without a submodule; inside rust-apps the
 # shared .cargo/config.toml builds it from the local checkout instead.
 publish = true
