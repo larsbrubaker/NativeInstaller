@@ -327,6 +327,14 @@ run only keeps them as workflow artifacts. `platforms: macos` builds one platfor
 submodules' files (`scripts/source-archive.sh`), for an app that must ship its source next to the
 binary, such as one that links an LGPL library in statically.
 
+**Crash reports.** An app that uses the
+[crash-report](https://github.com/larsbrubaker/crash-report-rust) crate passes its CrashReporter
+ingest key, a repository secret, with `secrets: { CRASH_REPORTER_KEY: ${{ secrets.CRASH_REPORTER_KEY }} }`
+beside `with:`. The key is then compiled into the release build only; the build carries line
+tables; and `scripts/upload-symbols.sh` sends each binary's Breakpad symbols (made by `dump_syms`
+from the PDB, the two macOS dSYMs, or the Linux ELF, which is stripped afterwards) to the service,
+which names the raw frames crash reports carry. No debug information ships.
+
 Every package carries the same third-party notices, chosen in one place,
 `scripts/add-notices.sh`: for an app that uses agg-gui, `agg-gui-THIRD_PARTY_NOTICES.md` and
 agg-gui's font licenses (`FontAwesome-`, `Noto-` and `NotoSansSymbols2-LICENSE-OFL.txt`). An app
@@ -378,8 +386,8 @@ they are zipped and packed, so the zip and the installed app carry the signed ex
 installed `uninstall.exe` is the signed stub) and the setup exe (after packing, so the signature
 covers the payload), with Microsoft's
 [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/overview) (formerly
-Trusted Signing). Microsoft keeps the key; GitHub logs in to Azure with OIDC, so no secret in any
-repo can leak or expire. The certificate is in the publisher's own name. It does not clear
+Trusted Signing). Microsoft keeps the key and GitHub logs in to Azure with OIDC without a
+long-lived client secret. The certificate is in the publisher's own name. It does not clear
 SmartScreen at once: reputation builds up as signed files are downloaded, and it stays with that
 identity across apps and versions.
 
@@ -416,9 +424,6 @@ az role assignment create --assignee "$app_id" --role "Artifact Signing Certific
   --scope "$account_id/certificateProfiles/<profile>"
 ```
 
-Set the defaults of `windows-signing-endpoint` (the region's, `https://wus2.codesigning.azure.net`
-for West US 2), `windows-signing-account` and `windows-signing-profile` in `rust-app-release.yml`.
-
 **Once per app repo**, `SIGNING_APP_ID=$app_id scripts/windows-signing-repo.sh <repo>...` adds
 the repo's federated credential (subject `repo:<owner>/<repo>:environment:windows-signing`), its
 `windows-signing` environment (deployable from `v*` tags and `main` only) and that environment's
@@ -436,6 +441,9 @@ jobs:
     with:
       # ...
       sign-windows: true
+      windows-signing-endpoint: https://wus2.codesigning.azure.net  # West US 2 example
+      windows-signing-account: <account>
+      windows-signing-profile: <profile>
 ```
 
 A manual run from `main` signs too, so try one before tagging a release.

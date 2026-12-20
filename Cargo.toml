@@ -46,8 +46,8 @@ lzma-rust2 = { version = "0.21.0", default-features = false, features = ["std", 
 # so the native dependency tree holds no C or assembly (such as ring), which a product's dependency
 # gate may refuse. Inside rust-apps the shared `.cargo/config.toml` builds these against the local
 # checkouts instead.
-agg-gui = { version = "0.8", default-features = false, features = ["clipboard", "winit-adapter"] }
-agg-gui-shell = { version = "0.10", default-features = false }
+agg-gui = { version = "0.9", default-features = false, features = ["clipboard", "winit-adapter"] }
+agg-gui-shell = { version = "0.11", default-features = false }
 # The side panel's pictures (`extras::Picture::from_png`): pure Rust, and already linked (agg-gui's
 # clipboard decodes images with it).
 png = "0.18.1"
