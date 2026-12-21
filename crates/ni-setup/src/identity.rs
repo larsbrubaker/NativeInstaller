@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 /// The environment variables `build.rs` reads, with what each one holds.
-pub const VARS: [(&str, &str); 7] = [
+pub const VARS: [(&str, &str); 8] = [
     ("NI_SETUP_NAME", "the app's display name (Notewell)"),
     (
         "NI_SETUP_ID",
@@ -27,6 +27,11 @@ pub const VARS: [(&str, &str); 7] = [
         "the app's own uninstall GUID, made once and never changed",
     ),
     ("NI_SETUP_ICON", "the absolute path of the app's .ico"),
+    (
+        "NI_SETUP_START_MENU",
+        "the Start menu's layout (optional): folder, the default, for a folder with the app and \
+         its uninstaller, or direct for the app by itself",
+    ),
 ];
 
 /// The publisher when `NI_SETUP_PUBLISHER` is not set.
@@ -48,6 +53,8 @@ pub struct Identity<S = &'static str> {
     pub version: S,
     /// The Apps & Features key, braces included: `{...}`.
     pub guid: S,
+    /// The app is in the Start menu by itself, not in a folder with its uninstaller.
+    pub start_menu_direct: bool,
 }
 
 /// The identity and the icon's path from the variables `get` returns (`std::env::var` in
@@ -63,6 +70,7 @@ pub fn from_env(
         {
             Some(v) => v,
             None if name == "NI_SETUP_PUBLISHER" => DEFAULT_PUBLISHER.to_owned(),
+            None if name == "NI_SETUP_START_MENU" => "folder".to_owned(),
             None => {
                 let what = VARS.iter().find(|(n, _)| *n == name).map_or("", |(_, w)| w);
                 problems.push(format!("{name} is not set: it is {what}"));
@@ -77,6 +85,7 @@ pub fn from_env(
     let version = value("NI_SETUP_VERSION");
     let guid = value("NI_SETUP_GUID");
     let icon = value("NI_SETUP_ICON");
+    let start_menu = value("NI_SETUP_START_MENU");
 
     let mut check = |set: &str, ok: bool, why: &str| {
         if !set.is_empty() && !ok {
@@ -114,6 +123,11 @@ pub fn from_env(
         braced.is_some(),
         &format!("NI_SETUP_GUID {guid:?} must be a GUID: 8-4-4-4-12 hex digits, in braces or not"),
     );
+    check(
+        &start_menu,
+        matches!(start_menu.as_str(), "folder" | "direct"),
+        &format!("NI_SETUP_START_MENU {start_menu:?} must be folder or direct"),
+    );
     let icon = PathBuf::from(icon);
     check(
         &icon.to_string_lossy(),
@@ -140,6 +154,7 @@ pub fn from_env(
         publisher,
         version,
         guid: braced.unwrap_or_default(),
+        start_menu_direct: start_menu == "direct",
     };
     Ok((identity, icon))
 }
@@ -149,8 +164,8 @@ impl Identity<String> {
     /// stub to compile in. Each value is written as an escaped string literal.
     pub fn to_rust(&self) -> String {
         format!(
-            "Identity {{ name: {:?}, id: {:?}, exe: {:?}, publisher: {:?}, version: {:?}, guid: {:?} }}",
-            self.name, self.id, self.exe, self.publisher, self.version, self.guid
+            "Identity {{ name: {:?}, id: {:?}, exe: {:?}, publisher: {:?}, version: {:?}, guid: {:?}, start_menu_direct: {:?} }}",
+            self.name, self.id, self.exe, self.publisher, self.version, self.guid, self.start_menu_direct
         )
     }
 }

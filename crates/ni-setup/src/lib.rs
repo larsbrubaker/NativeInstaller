@@ -48,6 +48,7 @@ pub fn spec(identity: &Identity, ico: &[u8]) -> InstallerSpec {
         publisher,
         version,
         guid,
+        start_menu_direct,
         ..
     } = *identity;
     let installed_files: &'static [&'static str] = Box::leak(Box::new([exe, NOTO_LICENSE]));
@@ -86,6 +87,7 @@ pub fn spec(identity: &Identity, ico: &[u8]) -> InstallerSpec {
         pre_uninstall: None,
         extras: Extras {
             no_logon_task: true,
+            start_menu_direct,
             window_icon: window_icon(ico),
             finish_note: Some(leak(format!(
                 "You will find {name} in the Start menu and on the desktop."

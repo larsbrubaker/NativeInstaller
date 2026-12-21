@@ -246,6 +246,9 @@ fn install_stopped(
 
     progress(0.8, "Adding the shortcuts");
     add_shortcuts(spec, job, &mut record, platform, out);
+    if let Some(previous) = &previous {
+        remove_moved_shortcuts(spec, previous, &record, platform, out);
+    }
     record.write(&job.dir)?;
     let size_kb = record
         .files
@@ -299,7 +302,9 @@ fn install_stopped(
             ));
         }
     }
-    if !file_types.is_empty() || spec.extras.thumbnail_handler.is_some() {
+    // Explorer keeps the icon it last read from a path, so after an upgrade it would go on showing
+    // the old version's on the shortcuts.
+    if previous.is_some() || !file_types.is_empty() || spec.extras.thumbnail_handler.is_some() {
         platform.associations_changed();
     }
 
@@ -580,8 +585,9 @@ fn store_account(
     }
 }
 
-/// The Start-menu folder with the app and its uninstaller, and the desktop shortcut when asked
-/// for. The shortcuts start the app as the logon task does.
+/// The app in the Start menu (in a folder with its uninstaller, or by itself:
+/// [`crate::extras::Extras::start_menu_direct`]), and the desktop shortcut when asked for. The
+/// shortcuts start the app as the logon task does.
 fn add_shortcuts(
     spec: &InstallerSpec,
     job: &Job,
@@ -613,6 +619,10 @@ fn add_shortcuts(
         description: &remove,
     };
     match platform.folder(Folder::Programs) {
+        Ok(programs) if spec.extras.start_menu_direct => {
+            let app_link = programs.join(spec.app_shortcut_name());
+            add_shortcut(&app_link, &app, record, platform, out);
+        }
         Ok(programs) => {
             let folder = spec.start_menu_folder(&programs);
             let app_link = folder.join(spec.app_shortcut_name());
@@ -631,6 +641,35 @@ fn add_shortcuts(
             }
             Err(err) => out.error(format!("Could not find the desktop: {err:#}")),
         }
+    }
+}
+
+/// The Start-menu shortcuts the replaced version made that this one did not, and their folder once
+/// empty: the app would be in the Start menu twice, and the uninstaller, which goes by the new
+/// record, would leave the old ones. They stay when this install's own could not be made.
+fn remove_moved_shortcuts(
+    spec: &InstallerSpec,
+    previous: &Record,
+    record: &Record,
+    platform: &mut dyn Platform,
+    out: &mut Output,
+) {
+    let Ok(programs) = platform.folder(Folder::Programs) else {
+        return;
+    };
+    let in_start_menu = |link: &Path| spec.is_start_menu_shortcut(&programs, link);
+    if !record.shortcuts.iter().any(|link| in_start_menu(link)) {
+        return;
+    }
+    for link in &previous.shortcuts {
+        if in_start_menu(link) && !record.shortcuts.contains(link) {
+            let _ = remove_file(link, platform, out);
+        }
+    }
+    let folder = spec.start_menu_folder(&programs);
+    if previous.start_menu.as_ref() == Some(&folder) && record.start_menu.is_none() {
+        // Only when empty: a shortcut someone else put there stays, and so does the folder.
+        let _ = std::fs::remove_dir(folder);
     }
 }
 

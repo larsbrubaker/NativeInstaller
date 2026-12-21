@@ -90,6 +90,12 @@ pub struct Extras {
     /// The icon the app's shortcuts show, given the install dir once the product's step has run.
     /// `None` (or no hook): the app exe's own.
     pub shortcut_icon: Option<ShortcutIcon>,
+    /// The app's Start-menu shortcut goes straight into the Programs folder, as Windows asks of an
+    /// app with one program, so Start lists the app itself under its own name and icon. There is
+    /// then no "Uninstall" shortcut: Apps & Features removes the app. Off, the two shortcuts go
+    /// in a folder named after the app, which Start lists as a closed folder. An upgrade from
+    /// either layout removes the other's shortcuts.
+    pub start_menu_direct: bool,
     /// A desktop app, started by the user rather than at logon: Setup registers no logon task
     /// (and removes a stale one of the spec's `task_name`). The finish page's "Start <app> now"
     /// then starts the app as the desktop's signed-in user, unelevated (through the shell's

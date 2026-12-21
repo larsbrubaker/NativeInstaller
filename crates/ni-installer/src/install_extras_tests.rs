@@ -295,6 +295,105 @@ fn the_shortcuts_and_the_entry_use_the_products_launcher_and_icons() {
     );
 }
 
+/// The shortcuts there are now, wherever an install of the sample puts them, and the Start-menu
+/// folder when there is one.
+fn shortcuts_on_disk(bench: &Bench) -> Vec<String> {
+    let root = bench.dir.path();
+    let folder = root.join("programs").join("Sample App");
+    let mut found: Vec<String> = [root.join("programs"), root.join("desktop"), folder]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| path.strip_prefix(root).unwrap().display().to_string())
+        .collect();
+    found.sort();
+    found
+}
+
+/// An app that asks for it is in the Start menu by itself, not in a folder with its uninstaller,
+/// and the uninstaller removes both shortcuts and nobody else's.
+#[test]
+fn an_app_can_be_in_the_start_menu_by_itself() {
+    let mut bench = bench(&FILES);
+    bench.spec.extras.start_menu_direct = true;
+    let job = job(&bench);
+    let programs = bench.dir.path().join("programs");
+    let other = programs.join("Other.lnk");
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::write(&other, "another app's").unwrap();
+    run(&mut bench, &job).0.unwrap();
+    assert_eq!(
+        shortcuts_on_disk(&bench),
+        [
+            r"desktop\Sample App.lnk",
+            r"programs\Other.lnk",
+            r"programs\Sample App.lnk",
+        ]
+    );
+    let app = job.dir.join("sample-app.exe");
+    assert_eq!(bench.fake.icons, [app.clone(), app], "the app's own icon");
+
+    // An uninstall.json edited to name another app's shortcut in the same folder.
+    let mut record = Record::read(&job.dir).unwrap();
+    assert_eq!(record.start_menu, None);
+    record.shortcuts.push(other);
+    record.write(&job.dir).unwrap();
+    uninstall(
+        &bench.spec,
+        &job.dir,
+        &mut bench.fake,
+        &mut Output::stdout(),
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(shortcuts_on_disk(&bench), [r"programs\Other.lnk"]);
+}
+
+/// An upgrade that changes the layout leaves the app in the Start menu once, in either direction,
+/// and has Explorer read the icons again.
+#[test]
+fn an_upgrade_to_the_other_start_menu_layout_removes_the_old_shortcuts() {
+    let direct = [r"desktop\Sample App.lnk", r"programs\Sample App.lnk"].as_slice();
+    let folder = [
+        r"desktop\Sample App.lnk",
+        r"programs\Sample App",
+        r"programs\Sample App\Sample App.lnk",
+        r"programs\Sample App\Uninstall Sample App.lnk",
+    ]
+    .as_slice();
+    for (now_direct, before, after) in [(true, folder, direct), (false, direct, folder)] {
+        let mut bench = bench(&FILES);
+        let job = job(&bench);
+        bench.spec.extras.start_menu_direct = !now_direct;
+        run(&mut bench, &job).0.unwrap();
+        assert_eq!(shortcuts_on_disk(&bench), before);
+        assert!(!bench.fake.calls.contains(&"associations changed".into()));
+
+        bench.spec.extras.start_menu_direct = now_direct;
+        run(&mut bench, &job).0.unwrap();
+        assert_eq!(shortcuts_on_disk(&bench), after);
+        assert!(bench.fake.calls.contains(&"associations changed".into()));
+    }
+}
+
+/// A shortcut someone else put in the app's old Start-menu folder stays, with the folder.
+#[test]
+fn leaving_the_start_menu_folder_keeps_what_setup_did_not_put_there() {
+    let mut bench = bench(&FILES);
+    let job = job(&bench);
+    run(&mut bench, &job).0.unwrap();
+    let folder = bench.dir.path().join("programs").join("Sample App");
+    std::fs::write(folder.join("Notes.lnk"), "mine").unwrap();
+    bench.spec.extras.start_menu_direct = true;
+    run(&mut bench, &job).0.unwrap();
+    let left: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["Notes.lnk"]);
+}
+
 /// A product with a supervisor has its shortcuts start the supervisor, with the app's own icon.
 #[test]
 fn the_shortcuts_start_the_supervisor_when_there_is_one() {

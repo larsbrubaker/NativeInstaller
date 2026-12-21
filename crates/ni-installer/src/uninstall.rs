@@ -105,17 +105,20 @@ pub fn uninstall(
     progress(0.8, "Removing the shortcuts");
     // Only `.lnk` files in the two places Setup puts them: uninstall.json lies in the install dir,
     // and a damaged or edited one must not make the uninstaller delete anything else.
-    let start_menu = platform
-        .folder(Folder::Programs)
-        .ok()
-        .map(|programs| spec.start_menu_folder(&programs));
+    let programs = platform.folder(Folder::Programs).ok();
+    let start_menu = programs
+        .as_deref()
+        .map(|programs| spec.start_menu_folder(programs));
     let desktop = platform.folder(Folder::Desktop).ok();
     let ours = |link: &Path| {
-        link.extension()
+        let on_desktop = link
+            .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-            && link.parent().is_some_and(|parent| {
-                Some(parent) == start_menu.as_deref() || Some(parent) == desktop.as_deref()
-            })
+            && link.parent().is_some_and(|p| Some(p) == desktop.as_deref());
+        on_desktop
+            || programs
+                .as_deref()
+                .is_some_and(|programs| spec.is_start_menu_shortcut(programs, link))
     };
     for link in record.shortcuts.iter().filter(|link| ours(link)) {
         let _ = remove_file(link, platform, out);

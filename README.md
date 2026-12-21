@@ -120,6 +120,7 @@ turns everything off:
 | `writable_dirs` | Folders under the install dir the app writes in: made, and they and the install dir opened to `BUILTIN\Users` (Modify) through a handle that refuses a junction. Off, the install dir stays read-only for users. |
 | `obsolete_files` | Another installer's leftovers in the install dir, removed on install (Inno Setup's `unins000.*`). |
 | `uninstall_files`, `uninstall_dirs` | What the app leaves in the install dir that the uninstaller removes too. |
+| `start_menu_direct` | The app's shortcut goes straight into the Start menu's Programs folder, so Start lists the app itself with its icon, and there is no "Uninstall" shortcut (Apps & Features removes the app). Off, both go in a folder named after the app, which Start lists as a closed folder. An upgrade from either layout removes the other's shortcuts. |
 | `entry_icon`, `shortcut_icon` | The Apps & Features entry's icon (default: the uninstaller's) and the app shortcuts' (default: the app exe's). |
 | `update` | Unattended updates (below): the update task's name, the product's first version with them (`min_version`), and `find`, which says which build to install. Not with `writable_dirs`, nor with `no_logon_task` (the task runs for the logon task's account and restarts the app through it). |
 
@@ -355,8 +356,9 @@ The pieces it uses, each runnable by hand:
   Start menu and desktop shortcuts, an Apps & Features entry with the app's icon, no data folder,
   `RUST_APPS_MAGIC`). The app's identity is read when it is built, from `NI_SETUP_NAME`,
   `NI_SETUP_ID`, `NI_SETUP_EXE`, `NI_SETUP_PUBLISHER` (default `Lars Brubaker`),
-  `NI_SETUP_VERSION`, `NI_SETUP_GUID` and `NI_SETUP_ICON` (the `.ico`'s absolute path); the build
-  fails naming any that is missing or wrong. Its build script writes the icon and version
+  `NI_SETUP_VERSION`, `NI_SETUP_GUID` and `NI_SETUP_ICON` (the `.ico`'s absolute path), and
+  optionally `NI_SETUP_START_MENU` (`direct` for `start_menu_direct`, above); the build fails
+  naming any that is missing or wrong. Its build script writes the icon and version
   resources as a `.res` file in plain Rust (no rc.exe) for the linker, with the administrator
   manifest and `/DEPENDENTLOADFLAG:0x800`. The binary needs the `stub` feature:
 

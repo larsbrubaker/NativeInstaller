@@ -152,6 +152,16 @@ impl InstallerSpec {
     pub fn start_menu_folder(&self, programs: &Path) -> PathBuf {
         programs.join(self.app_name)
     }
+    /// Whether `link` is a Start-menu shortcut an install of this product makes, in either
+    /// layout ([`crate::extras::Extras::start_menu_direct`]): a `.lnk` in the product's own
+    /// folder, or the app's own shortcut straight in `programs`, which holds other apps' too.
+    pub fn is_start_menu_shortcut(&self, programs: &Path, link: &Path) -> bool {
+        let is_lnk = link
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+        let in_folder = link.parent() == Some(self.start_menu_folder(programs).as_path());
+        (is_lnk && in_folder) || link == programs.join(self.app_shortcut_name())
+    }
     pub fn app_shortcut_name(&self) -> String {
         format!("{}.lnk", self.app_name)
     }

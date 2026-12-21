@@ -19,6 +19,7 @@ const NOTEWELL: Identity = Identity {
     publisher: "Lars Brubaker",
     version: "0.1.0",
     guid: "{6B1E5A0C-3F2D-4C8E-9A71-2D5E8F4B0C13}",
+    start_menu_direct: false,
 };
 
 /// A PNG of `size` square pixels, every one `rgba`.
@@ -116,13 +117,15 @@ fn the_identity_comes_from_the_variables() {
             publisher: DEFAULT_PUBLISHER.to_owned(),
             version: "0.1.0".to_owned(),
             guid: "{6B1E5A0C-3F2D-4C8E-9A71-2D5E8F4B0C13}".to_owned(),
+            start_menu_direct: false,
         }
     );
     assert_eq!(read_icon, icon);
     assert_eq!(
         identity.to_rust(),
         "Identity { name: \"Notewell\", id: \"notewell\", exe: \"notewell.exe\", publisher: \
-         \"Lars Brubaker\", version: \"0.1.0\", guid: \"{6B1E5A0C-3F2D-4C8E-9A71-2D5E8F4B0C13}\" }"
+         \"Lars Brubaker\", version: \"0.1.0\", guid: \"{6B1E5A0C-3F2D-4C8E-9A71-2D5E8F4B0C13}\", \
+         start_menu_direct: false }"
     );
 
     let mut given = vars(&icon);
@@ -136,12 +139,36 @@ fn the_identity_comes_from_the_variables() {
     assert_eq!(identity.guid, "{6b1e5a0c-3f2d-4c8e-9a71-2d5e8f4b0c13}");
 }
 
+/// An app may ask to be in the Start menu by itself; anything but the two layouts fails the build.
+#[test]
+fn the_start_menu_layout_is_the_apps_choice() {
+    let (_dir, icon) = scratch_icon();
+    let mut given = vars(&icon);
+    for (layout, direct) in [("folder", false), ("direct", true)] {
+        given.insert("NI_SETUP_START_MENU", layout.to_owned());
+        let (identity, _) = from_env(|name| given.get(name).cloned()).unwrap();
+        assert_eq!(identity.start_menu_direct, direct, "{layout}");
+        let compiled_in = format!("start_menu_direct: {direct} ");
+        assert!(identity.to_rust().contains(&compiled_in));
+    }
+    given.insert("NI_SETUP_START_MENU", "Desktop".to_owned());
+    let problem = from_env(|name| given.get(name).cloned()).unwrap_err();
+    assert!(problem.contains("NI_SETUP_START_MENU"), "{problem}");
+
+    let direct = Identity {
+        start_menu_direct: true,
+        ..NOTEWELL
+    };
+    assert!(spec(&direct, &sample_ico()).extras.start_menu_direct);
+    assert!(!spec(&NOTEWELL, &sample_ico()).extras.start_menu_direct);
+}
+
 /// A build with variables missing or wrong fails, naming every one of them.
 #[test]
 fn every_missing_or_wrong_variable_is_named() {
     let problem = from_env(|_| None).unwrap_err();
     for (name, _) in crate::identity::VARS {
-        let expected = name != "NI_SETUP_PUBLISHER";
+        let expected = !matches!(name, "NI_SETUP_PUBLISHER" | "NI_SETUP_START_MENU");
         assert_eq!(problem.contains(name), expected, "{name}: {problem}");
     }
 
