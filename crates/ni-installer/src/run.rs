@@ -180,28 +180,55 @@ fn silent_install(args: &Args, run: &InstallRun) -> u8 {
         choices: None,
         restart_app: args.restart_app,
     };
-    let mut out = run.log.output(None);
     let setup = install::Setup {
         spec: &run.spec,
         exe: &run.exe,
         located: &run.located,
     };
-    let mut host = Host::new(Arc::clone(&run.spec));
-    match install::install(&setup, &job, &mut host, &mut out, &mut |_, _| {}) {
+    match install_quietly(&setup, &job, Host::new(Arc::clone(&run.spec)), &run.log) {
+        Ok(_) => OK,
+        Err(_) => FAILED,
+    }
+}
+
+/// Install with no window; the log says how it went. Whether every step went well, or why it
+/// failed.
+pub(crate) fn install_quietly(
+    setup: &install::Setup,
+    job: &Job,
+    mut host: Host,
+    log: &Log,
+) -> Result<bool, String> {
+    let mut out = log.output(None);
+    match install::install(setup, job, &mut host, &mut out, &mut |_, _| {}) {
         Ok(installed) => {
             if installed.needs_attention {
                 out.info(format!(
                     "installed, but a {} step failed (see above)",
-                    run.spec.wording.noun
+                    setup.spec.wording.noun
                 ));
             }
-            OK
+            Ok(!installed.needs_attention)
         }
         Err(err) => {
             out.error(format!("Setup failed: {err:#}"));
-            FAILED
+            Err(format!("{err:#}"))
         }
     }
+}
+
+/// Uninstall with no window; the log says how it went.
+pub(crate) fn uninstall_quietly(
+    spec: &Arc<InstallerSpec>,
+    dir: &Path,
+    log: &Log,
+) -> Result<(), String> {
+    let mut out = log.output(None);
+    let mut host = Host::new(Arc::clone(spec));
+    uninstall::uninstall(spec, dir, &mut host, &mut out, &mut |_, _| {}).map_err(|err| {
+        out.error(format!("Uninstall failed: {err:#}"));
+        format!("{err:#}")
+    })
 }
 
 fn uninstall_main(spec: Arc<InstallerSpec>, args: Args, exe: PathBuf) -> u8 {
@@ -268,14 +295,9 @@ fn uninstall_main(spec: Arc<InstallerSpec>, args: Args, exe: PathBuf) -> u8 {
         log,
     };
     if args.silent {
-        let mut out = run.log.output(None);
-        let mut host = Host::new(Arc::clone(&run.spec));
-        match uninstall::uninstall(&run.spec, &run.dir, &mut host, &mut out, &mut |_, _| {}) {
+        match uninstall_quietly(&run.spec, &run.dir, &run.log) {
             Ok(()) => OK,
-            Err(err) => {
-                out.error(format!("Uninstall failed: {err:#}"));
-                FAILED
-            }
+            Err(_) => FAILED,
         }
     } else {
         wizard::uninstall(run)

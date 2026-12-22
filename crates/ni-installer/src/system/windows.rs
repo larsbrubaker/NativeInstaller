@@ -35,7 +35,8 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND,
+    MB_YESNO,
 };
 
 use super::registry;
@@ -311,6 +312,21 @@ pub fn wait_for_exit(pid: u32, limit: Duration) {
     unsafe { WaitForSingleObject(handle, millis) };
     // SAFETY: opened above, closed once.
     unsafe { CloseHandle(handle) };
+}
+
+/// A yes-or-no message box, for when there is no window to ask in. `false` when none could show.
+pub fn ask(title: &str, text: &str) -> bool {
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: NUL-terminated strings, no owner window.
+    let answer = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
 }
 
 /// A message box, for when there is no window to say it in.

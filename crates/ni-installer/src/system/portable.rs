@@ -138,6 +138,12 @@ pub fn delete_inside(dir: &Path, path: &Path) -> std::io::Result<()> {
 
 pub fn wait_for_exit(_pid: u32, _limit: Duration) {}
 
+/// There is no one to ask, so the answer is no.
+pub fn ask(title: &str, text: &str) -> bool {
+    eprintln!("{title}: {text}");
+    false
+}
+
 pub fn message(title: &str, text: &str, _error: bool) {
     eprintln!("{title}: {text}");
 }

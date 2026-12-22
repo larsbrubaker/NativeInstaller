@@ -1,10 +1,12 @@
 //! The wizard window a run without `/SILENT` shows: agg-gui-shell's window around `view.rs`,
 //! driven by the page rules in `model.rs`. The install or uninstall runs on a thread of its own
 //! that reports back through a channel and wakes the window, so the window never stalls. A
-//! product's own pages ([`pages`]) come between the welcome page and the progress page.
+//! product's own pages ([`pages`]) come between the welcome page and the progress page. When the
+//! window can't open, `plain.rs` asks in a Windows message instead.
 
 pub mod model;
 pub mod pages;
+mod plain;
 #[cfg(test)]
 mod sample_pages;
 mod side_view;
@@ -68,6 +70,8 @@ struct WizardHost {
     work: Work,
     log: Arc<Log>,
     exit: Rc<Cell<Option<u8>>>,
+    /// An install or uninstall has begun.
+    begun: Rc<Cell<bool>>,
 }
 
 /// Run `work` (an install or uninstall) on a thread of its own and report its outcome. A panic
@@ -93,8 +97,14 @@ impl WizardHost {
     fn handle(&mut self, action: Action) {
         match action {
             Action::None => {}
-            Action::Install(job) => self.install(*job),
-            Action::Uninstall => self.uninstall(),
+            Action::Install(job) => {
+                self.begun.set(true);
+                self.install(*job);
+            }
+            Action::Uninstall => {
+                self.begun.set(true);
+                self.uninstall();
+            }
             Action::Close { code, start_app } if start_app && !matches!(self.work, Work::Demo) => {
                 self.ui.state.borrow_mut().on_starting();
                 // Through the logon task (or, for a desktop app without one, as a child of the
@@ -296,10 +306,19 @@ fn shell_config(spec: &InstallerSpec, screenshot: Option<PathBuf>) -> ShellConfi
     config
 }
 
-/// Open the window and run `wizard` until it closes; the exit code it closed with.
-fn run(wizard: Wizard, work: Work, log: Arc<Log>, screenshot: Option<PathBuf>) -> u8 {
+/// Open the window and run `wizard` until it closes; the exit code it closed with. When the window
+/// can't open, `without` carries on instead, unless an install or uninstall had already begun.
+fn run(
+    wizard: Wizard,
+    work: Work,
+    log: Arc<Log>,
+    screenshot: Option<PathBuf>,
+    without: Option<Box<dyn FnOnce() -> u8>>,
+) -> u8 {
     let spec = Arc::clone(&wizard.spec);
-    let log_path = log.path().to_path_buf();
+    let error_log = Arc::clone(&log);
+    let begun = Rc::new(Cell::new(false));
+    let host_begun = Rc::clone(&begun);
     let exit = Rc::new(Cell::new(None));
     let host_exit = Rc::clone(&exit);
     let config = shell_config(&spec, screenshot);
@@ -323,19 +342,21 @@ fn run(wizard: Wizard, work: Work, log: Arc<Log>, screenshot: Option<PathBuf>) -
             work,
             log,
             exit: host_exit,
+            begun: host_begun,
         };
         Ok((app, host))
     });
     match result {
         Ok(()) => exit.get().unwrap_or(crate::CANCELLED),
         Err(err) => {
+            let text = format!("Setup's window stopped working: {err}");
+            error_log.output(None).error(&text);
+            if let Some(without) = without.filter(|_| !begun.get()) {
+                return without();
+            }
             crate::system::message(
                 &format!("{} Setup", spec.app_name),
-                &format!(
-                    "Setup could not open its window: {err}\n\nRun it with /VERYSILENT instead. \
-                     The log is {}",
-                    log_path.display()
-                ),
+                &format!("{text}\n\nThe log is {}", error_log.path().display()),
                 true,
             );
             COULD_NOT_START
@@ -377,17 +398,51 @@ pub fn install(run_info: InstallRun) -> u8 {
     if let Some(pages) = pages {
         wizard = wizard.with_pages(pages);
     }
-    run(wizard, Work::Install { exe, located }, log, None)
+    let without = {
+        // As the welcome page's Install does it: a desktop shortcut too, and an app that was
+        // open is opened again (there is no finish page to ask on).
+        let mut job = wizard.job(crate::task_user(), None);
+        job.restart_app = true;
+        let (exe, located, log) = (exe.clone(), located.clone(), Arc::clone(&log));
+        move || {
+            let offer = plain::Offer::install(&spec, &version, &job.dir);
+            offer.make(&mut plain::MessageBoxes, &log, || {
+                let setup = Setup {
+                    spec: &spec,
+                    exe: &exe,
+                    located: &located,
+                };
+                crate::run::install_quietly(&setup, &job, Host::new(Arc::clone(&spec)), &log)
+            })
+        }
+    };
+    let work = Work::Install { exe, located };
+    run(wizard, work, log, None, Some(Box::new(without)))
 }
 
 pub fn uninstall(run_info: UninstallRun) -> u8 {
+    let UninstallRun {
+        spec,
+        dir,
+        version,
+        log,
+    } = run_info;
+    let log = Arc::new(log);
     let wizard = Wizard::uninstall(
-        run_info.spec,
-        run_info.version,
-        run_info.dir,
-        run_info.log.path().display().to_string(),
+        Arc::clone(&spec),
+        version,
+        dir.clone(),
+        log.path().display().to_string(),
     );
-    run(wizard, Work::Uninstall, Arc::new(run_info.log), None)
+    let without = {
+        let log = Arc::clone(&log);
+        move || {
+            plain::Offer::uninstall(&spec, &dir).make(&mut plain::MessageBoxes, &log, || {
+                crate::run::uninstall_quietly(&spec, &dir, &log).map(|()| true)
+            })
+        }
+    };
+    run(wizard, Work::Uninstall, log, None, Some(Box::new(without)))
 }
 
 /// Development: show `wizard`, which the product has set up on whichever page it is working on
@@ -396,7 +451,7 @@ pub fn uninstall(run_info: UninstallRun) -> u8 {
 /// saved there as a PNG and it closes. A product's stub can run it from a switch such as
 /// `/DEMO=<page> /SCREENSHOT=<png>`.
 pub fn demo(wizard: Wizard, log: Arc<Log>, screenshot: Option<PathBuf>) -> u8 {
-    run(wizard, Work::Demo, log, screenshot)
+    run(wizard, Work::Demo, log, screenshot, None)
 }
 
 /// The window's widget tree for `wizard`, exactly as the window draws it (header, page, buttons,

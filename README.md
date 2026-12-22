@@ -99,8 +99,9 @@ trailer = magic (8 bytes) + format (u32 LE) + 0 (u32) + payload offset (u64 LE)
   (`system/`, where all the crate's `unsafe` is); the tests run the real steps against a recording
   fake.
 - `wizard/` is the agg-gui window: `model.rs` the pages and rules with no UI, `view.rs` the widget
-  tree (tested headless), `mod.rs` the window and the worker thread. The window's font, Noto Sans,
-  is compiled in.
+  tree (tested headless), `mod.rs` the window and the worker thread, `plain.rs` the Windows message
+  that offers a standard install or uninstall when the window can't open (no graphics device). The
+  window's font, Noto Sans, is compiled in.
 
 ## Optional capabilities (`extras`)
 
